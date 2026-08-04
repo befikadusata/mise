@@ -249,6 +249,14 @@ remaining daily allowance, steps are deferred rather than attempted — a schedu
 onboarding that completes 20 minutes late is strictly better than one that burns
 the day's remaining API quota and blocks every other client's automation.
 
+The same table and the same pre-flight check cover the LLM, on a different
+dimension: Groq's free tier is **6,000 tokens per minute**, so the binding
+constraint is tokens in a rolling minute rather than calls in a day. The check
+happens before the call, so a batch of month-end reports **queues instead of
+fanning out** — a recap that generates a minute late is invisible, a 429 halfway
+through the batch is not. Adapters with no published limit are never deferred:
+inventing a budget we cannot justify would produce delays nobody can explain.
+
 ## Webhook security
 
 - **HMAC-SHA256** over the raw request body, compared in constant time.

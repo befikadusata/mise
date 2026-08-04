@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status %}
+{% block title %}Mise — reports{% endblock %}
+
+{% block content %}
+<section class="panel">
+  <h2>Monthly performance reports</h2>
+  <p class="note">
+    Every draft is written from a closed set of metrics a human has already
+    validated, then checked by arithmetic rather than by a second model
+    (<code>app/validation.py</code>): every number in the text has to be one of
+    the numbers that went in. Nothing here reaches a client without somebody
+    clicking approve.
+    <span class="muted">Generating with <code>{{ driver }}</code> · <code>{{ model }}</code>.</span>
+  </p>
+
+  {% if not reports %}
+    <p class="empty">No reports yet — generate one from a client below.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>Client</th><th>Period</th><th>Status</th><th>Checks</th>
+          <th>Reviewer</th><th>Edited</th><th>Updated</th></tr>
+    </thead>
+    <tbody>
+    {% for report in reports %}
+      <tr onclick="location='/reports/{{ report.id }}'" tabindex="0">
+        <td class="subject"><a href="/reports/{{ report.id }}">{{ report.client_name or report.client_id }}</a></td>
+        <td class="muted">{{ report.period }}</td>
+        <td>{{ status(report.status) }}</td>
+        <td>
+          {% if report.flags %}
+            <span class="warn-text">{{ report.flags | length }} flag(s):
+              {{ report.flags | map(attribute='code') | unique | join(', ') | humanise }}</span>
+          {% elif report.output_text %}
+            <span class="muted">passed</span>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td class="muted">{{ report.reviewed_by or '—' }}</td>
+        {# The honest quality metric: how much of the draft a human rewrote. #}
+        <td class="muted" title="how much of the generated draft the reviewer changed">
+          {% if report.edit_ratio is not none %}
+            {{ (report.edit_ratio * 100) | round | int }}%
+          {% else %}—{% endif %}
+        </td>
+        <td class="muted">{{ (report.updated_at or report.created_at) | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Clients with metrics on file</h2>
+  <p class="note">
+    The <em>validated</em> column is the one that decides whether a report can be
+    written at all. A metric that is present but unsigned counts as missing —
+    "it was in the sheet" is not validation.
+  </p>
+  {% if not clients %}
+    <p class="empty">No metrics loaded. Demo data seeds at boot unless
+      <code>SEED_DEMO_DATA=false</code>.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>Client</th><th>Period</th><th>Metrics</th><th>Validated</th><th></th></tr>
+    </thead>
+    <tbody>
+    {% for client in clients %}
+      <tr>
+        <td class="subject">{{ client.client_name or client.client_id }}</td>
+        <td class="muted">{{ client.period }}</td>
+        <td class="muted">{{ client.metrics }}</td>
+        <td class="{{ 'warn-text' if client.validated < client.metrics else 'muted' }}">
+          {{ client.validated }} of {{ client.metrics }}</td>
+        <td class="actions">
+          {% if client.report_id %}
+            <a class="button button-small" href="/reports/{{ client.report_id }}">
+              {{ 'Review' if client.report_status in ('needs_review', 'flagged') else 'Open' }}</a>
+          {% else %}
+            {# A real form post: generating a report works without JavaScript. #}
+            <form method="post" action="/reports/generate">
+              <input type="hidden" name="client_id" value="{{ client.client_id }}">
+              <input type="hidden" name="client_name" value="{{ client.client_name or client.client_id }}">
+              <input type="hidden" name="period" value="{{ client.period }}">
+              <button class="button button-small" type="submit">Generate</button>
+            </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

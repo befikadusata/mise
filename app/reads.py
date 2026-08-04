@@ -11,6 +11,7 @@ data, not `sqlite3.Row` objects with a `_json` suffix on half the keys.
 
 from __future__ import annotations
 
+import difflib
 import json
 
 from . import budget, db, worker
@@ -106,6 +107,74 @@ def _step(row, attempts_by_step: dict[str, list]) -> dict:
     return step
 
 
+# ---------------------------------------------------------------- reports
+
+
+def _report(row) -> dict:
+    out = dict(row)
+    out["metrics"] = _json(out.pop("input_metrics_json", None)) or []
+    out["validation"] = _json(out.pop("validation_json", None)) or {}
+    out["flags"] = out["validation"].get("flags", [])
+    out["text"] = out["edited_text"] or out["output_text"]
+    out["edit_ratio"] = _edit_ratio(out["output_text"], out["edited_text"])
+    return out
+
+
+def _edit_ratio(draft: str | None, edited: str | None) -> float | None:
+    """How much of the draft the reviewer rewrote, 0.0–1.0.
+
+    A free and honest quality metric: if reviewers are rewriting 60% of every
+    recap, the prompt needs work — or the model does — and this says so rather
+    than letting everyone assume it is fine (docs/06-ai-features.md).
+    """
+    if not draft or edited is None:
+        return None
+    return round(1 - difflib.SequenceMatcher(None, draft, edited).ratio(), 3)
+
+
+def report_list(limit: int = 50) -> list[dict]:
+    return [
+        _report(row)
+        for row in db.query(
+            "SELECT * FROM reports ORDER BY created_at DESC LIMIT ?", (limit,)
+        )
+    ]
+
+
+def report_detail(report_id: str) -> dict | None:
+    row = db.query_one("SELECT * FROM reports WHERE id = ?", (report_id,))
+    return _report(row) if row else None
+
+
+def reportable_clients() -> list[dict]:
+    """Clients with metrics on file, and the state of each period's report.
+
+    Driven off `client_metrics` rather than a client list, because Mise does not
+    own one — it owns the numbers it was given (docs/01-problem-and-scope.md).
+    `validated` versus `metrics` is the interesting column: it is what decides
+    whether the generator will run at all.
+    """
+    return [
+        dict(row)
+        for row in db.query(
+            """
+            SELECT m.client_id,
+                   MAX(m.client_name)                      AS client_name,
+                   m.period,
+                   COUNT(*)                                AS metrics,
+                   SUM(m.validated_by IS NOT NULL)         AS validated,
+                   MAX(r.id)                               AS report_id,
+                   MAX(r.status)                           AS report_status
+              FROM client_metrics m
+              LEFT JOIN reports r
+                     ON r.client_id = m.client_id AND r.period = m.period
+             GROUP BY m.client_id, m.period
+             ORDER BY m.period DESC, client_name
+            """
+        )
+    ]
+
+
 # ------------------------------------------------------------- operations
 
 
@@ -161,14 +230,21 @@ def metrics() -> dict:
         "WHERE status = 'pending' AND next_attempt_at IS NOT NULL"
     )
     ledger_size = db.query_one("SELECT COUNT(*) AS n FROM remote_refs")
+    reports_by_status = {
+        row["status"]: row["n"]
+        for row in db.query("SELECT status, COUNT(*) AS n FROM reports GROUP BY status")
+    }
 
     return {
         "runs_total": runs_by_status,
+        "reports_total": reports_by_status,
         "steps_failed_total": steps_failed,
         "steps_retrying": retrying["n"],
         "dead_letters_open": open_dlq["n"],
         "remote_refs_total": ledger_size["n"],
         "adapter_latency_ms": {"mean": latency["mean"], "max": latency["max"]},
-        "rate_budget": {name: budget.snapshot(name) for name in ("monday", "slack", "drive")},
+        "rate_budget": {
+            name: budget.snapshot(name) for name in ("monday", "slack", "drive", "llm")
+        },
         "worker_last_tick_at": worker.last_tick_at(),
     }

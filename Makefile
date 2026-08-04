@@ -1,4 +1,5 @@
 .PHONY: help up dash down logs demo demo-duplicate demo-failure prove-idempotency \
+        report report-blocked report-hallucination reports \
         reset state runs dlq metrics dev dev-mock test clean
 
 MISE_URL ?= http://localhost:8080
@@ -40,6 +41,20 @@ demo-failure:  ## Break a step permanently and watch it dead-letter and alert
 
 prove-idempotency:  ## The scripted proof: 4 routes to a duplicate, 0 duplicates
 	python3 scripts/prove_idempotency.py --url $(MISE_URL) --mock-url $(MOCK_URL)
+
+report:  ## Generate a monthly report from validated metrics
+	@python3 scripts/generate_report.py --url $(MISE_URL) --mock-url $(MOCK_URL)
+
+report-blocked:  ## The better demo: metrics are missing, so it refuses to write one
+	@python3 scripts/generate_report.py --url $(MISE_URL) --mock-url $(MOCK_URL) \
+		--client the-copper-kettle --name "The Copper Kettle"
+
+report-hallucination:  ## Make the model invent a number and watch the check catch it
+	@python3 scripts/generate_report.py --url $(MISE_URL) --mock-url $(MOCK_URL) \
+		--client casa-verde --name "Casa Verde Cantina" --hallucinate
+
+reports:  ## List reports and their validation state
+	@curl -s $(MISE_URL)/api/reports | python3 -m json.tool
 
 state:  ## What the mock vendors think exists
 	@curl -s $(MOCK_URL)/_mock/state | python3 -m json.tool

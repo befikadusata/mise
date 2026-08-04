@@ -89,6 +89,69 @@ documents:
         label: Available dates for the photography session
         required: false
 
+# ---------------------------------------------------------------- reporting
+#
+# The closed set of numbers the report generator is allowed to talk about, and
+# the rules its output is checked against. Both live here rather than in code
+# because both are account-management decisions: which metrics a recap covers
+# and which phrases are off-limits are things an account director should be able
+# to change without a deploy.
+reporting:
+  prompt_version: monthly_report.v1
+
+  # Every one of these must exist for the period AND carry a human's name in
+  # `validated_by`, or the run stops before the model is called.
+  required_metrics:
+    - key: gbp_views
+      label: Google Business Profile views
+    - key: gbp_direction_requests
+      label: Direction requests
+    - key: instagram_reach
+      label: Instagram accounts reached
+    - key: instagram_followers_gained
+      label: New Instagram followers
+    - key: new_reviews
+      label: New Google reviews
+    - key: average_rating
+      label: Average review rating
+      unit: stars
+    - key: website_sessions
+      label: Website sessions
+    - key: email_open_rate
+      label: Email open rate
+      unit: "%"
+
+  # Included when present and validated, absent otherwise. A client who doesn't
+  # run ads simply gets no ads paragraph — because the model is told about no
+  # ads metric, not because it was asked to be tactful.
+  optional_metrics:
+    - key: ads_spend
+      label: Google Ads spend
+      unit: $
+    - key: ads_conversions
+      label: Ads-attributed calls and bookings
+    - key: sms_click_rate
+      label: SMS click-through rate
+      unit: "%"
+
+  rules:
+    recap_min_words: 100
+    recap_max_words: 200
+    recommendations: 3
+    # The vocabulary of claims we cannot source. Each of these implies data we
+    # do not have, and a restaurant owner has no way to tell that from data we
+    # do — which is exactly why it is the reader who would be misled.
+    banned_phrases:
+      - industry average
+      - industry standard
+      - typically
+      - studies show
+      - research shows
+      - best practice suggests
+      - competitors
+      - benchmark
+      - on average for restaurants
+
 email_sequences:
   client_welcome:
     - day: 0

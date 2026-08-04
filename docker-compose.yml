@@ -21,7 +21,14 @@ services:
       # Real alerting works the moment these are set; everything else stays mocked.
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      # Defaults to the bundled mock model, which runs the whole report
+      # pipeline offline with no download. `--profile llm` plus
+      # LLM_DRIVER=ollama swaps in a real local model; LLM_DRIVER=
+      # openai_compatible plus an LLM_API_KEY points at Groq's free tier.
+      LLM_DRIVER: "${LLM_DRIVER:-mock}"
       LLM_BASE_URL: "${LLM_BASE_URL:-http://ollama:11434}"
+      LLM_MODEL: "${LLM_MODEL:-qwen3:4b}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
     volumes:
       - mise-data:/srv/data
     depends_on:

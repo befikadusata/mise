@@ -84,13 +84,51 @@ async def alert(
     if _suppressed(key):
         return "suppressed"
 
-    text = _compose(
-        subject=subject,
-        run_id=run_id,
-        step_key=step_key,
-        error_class=error_class,
-        message=message,
+    return await _deliver(
+        _compose(
+            subject=subject,
+            run_id=run_id,
+            step_key=step_key,
+            error_class=error_class,
+            message=message,
+        )
     )
+
+
+async def review_ready(
+    *,
+    report_id: str,
+    client_name: str,
+    period: str,
+    status: str,
+    flags: list[str],
+) -> str:
+    """Tell the account manager a draft is waiting for them.
+
+    Not deduplicated: a report is generated on purpose, by a person or a
+    schedule, and each one is a distinct thing to look at. The cooldown exists
+    for incidents, where the same failure repeats — that is not this.
+    """
+    url = f"{get_settings().public_base_url.rstrip('/')}/reports/{report_id}"
+    headline = "Report ready for review" if status == "needs_review" else "Report FLAGGED"
+    lines = [
+        f"Mise — {headline}",
+        f"Client: {client_name or '(unknown)'}",
+        f"Period: {period}",
+    ]
+    if flags:
+        lines.append(f"Checks: {', '.join(flags)}")
+    lines += ["", url]
+    return await _deliver("\n".join(lines))
+
+
+async def _deliver(text: str) -> str:
+    """The one place a message actually leaves the process.
+
+    Falls back to the log with no token configured, so every notification path
+    works on a clean clone — and never raises, because code that reports
+    problems must not become one.
+    """
     settings = get_settings()
 
     if settings.notify_driver == "telegram" and settings.telegram_bot_token and settings.telegram_chat_id:

@@ -36,19 +36,19 @@ Those facts shaped more of this design than the happy path did.
 
 ## Status
 
-**Design complete. Milestones 1–2 of 6 built and running.** The design docs were
-written first on purpose — the role explicitly weights "excellent documentation"
-and "ability to simplify complex processes," and the build plan is the artifact
-that proves the thinking happened before the typing.
+**Design complete. Milestones 1–3 and 5 of 6 built and running.** The design docs
+were written first on purpose — the role explicitly weights "excellent
+documentation" and "ability to simplify complex processes," and the build plan is
+the artifact that proves the thinking happened before the typing.
 
 | Milestone | State |
 |---|---|
 | 1 — Skeleton: intake → durable run → worker → adapters → mock vendors | **Done.** A signed webhook settles 18 materialised steps in ~1s |
 | 2 — Reliability: ledger, search-before-create, backoff, DLQ, alerts | **Done.** `make prove-idempotency` passes 14 checks |
 | 3 — Dashboard: run timeline, attempt inspector, retry/replay, client tracker | **Done.** Three pages, no build step |
-| 4 — Employee onboarding + document collection | Next |
-| 5 — AI report generator | — |
-| 6 — Ship: hosted demo | — |
+| 5 — AI report generator: locked prompt, refusal gate, validation, review UI | **Done.** A second workflow on the same engine |
+| 4 — Employee onboarding + document collection | Deferred — [why](docs/07-build-plan.md#if-time-runs-short) |
+| 6 — Ship: hosted demo | Next |
 
 What runs today: HMAC-verified intake with run-level dedupe, workflow YAML
 compiled to a validated step DAG, a concurrent polling worker, live adapters for
@@ -56,8 +56,9 @@ Monday (GraphQL), Slack, and Drive against a mock server that injects failures o
 demand, a per-attempt audit trail with secret redaction, an idempotency ledger
 with search-before-create, classification-driven retry with jittered backoff, a
 dead-letter queue with alerting and one-call replay, rate-budget accounting
-against Monday's published limits, an operator dashboard with a per-attempt
-request/response inspector, a client-facing progress tracker, and 110 tests.
+against Monday's published limits and the LLM's token window, an operator
+dashboard with a per-attempt request/response inspector, a client-facing progress
+tracker, an AI report generator that refuses to invent numbers, and 139 tests.
 
 | Document | What it covers |
 |---|---|
@@ -85,13 +86,15 @@ run and 9 recorded as `skipped`** — because "why was there no Google Ads task?
 should be answerable from the run itself, not from someone's memory. The
 timeline shows the skipped ones with the `when:` condition that skipped them.
 
-Three pages, all server-rendered, no build step:
+Five pages, all server-rendered, no build step:
 
 | | |
 |---|---|
 | `/` | Run list, health tiles, Monday's API budget, open dead letters |
 | `/runs/{id}` | Step timeline, and **the exact request and response of every vendor call** — credentials already redacted, because they were redacted before the row was written |
 | `/onboarding/{id}` | What the client sees: plain-language progress and the documents still outstanding |
+| `/reports` | Every monthly recap and what validation made of it |
+| `/reports/{id}` | The review screen: the draft, and the exact numbers it was given, side by side |
 
 Retry and replay are ordinary form posts, so they work with JavaScript
 disabled — a button that only exists in JS is missing exactly when you need it.
@@ -147,6 +150,61 @@ prove-idempotency` passes: every create short-circuits on its ledger entry, and
 the timeline shows each one as *"idempotency ledger hit — no vendor call made"*
 rather than silently completing.
 
+## The AI feature, and the reason it is safe
+
+The monthly performance recap every account manager writes by hand. It runs as a
+**workflow on the same orchestrator** — three steps, deterministic gate → model →
+deterministic check — so it inherits retry, dead-lettering, alerting and replay
+without a line of code written for any of them.
+
+```bash
+make report                  # a recap generated from validated metrics
+make report-blocked          # a required metric is missing → it refuses to write one
+make report-hallucination    # the model invents a number → the check catches it
+```
+
+The second command is the better demo:
+
+```
+failed     metrics_gate  cannot generate report — missing metric(s): email_open_rate;
+                         not yet validated by a human: website_sessions
+pending    draft
+pending    review_gate
+
+No report was produced — the run stopped at the metrics gate.
+```
+
+The model was never called. A recap with a hole in it is worse than no recap, and
+a model asked to write around a missing number will fill it. The refusal
+dead-letters like any other terminal failure, so it alerts, carries the missing
+names, and replays the moment the number lands.
+
+The third shows why the guardrail is arithmetic rather than a second model:
+
+```
+Report flagged — FLAGGED
+  ! unsupported_number: "18" does not appear in the supplied metrics
+    "Compared to the industry average, this puts you roughly 18% ahead of
+     similar restaurants in your area."
+  ! banned_phrase: "industry average" claims something we cannot source
+```
+
+Every number in the draft must be one of the numbers that went in — a plain
+containment check, so **its strength does not depend on model quality**. That is
+what makes "$0 of LLM spend" an engineering decision rather than a compromise: a
+small model that writes clumsy prose is a style problem a reviewer fixes in
+thirty seconds, and a fabricated metric is caught mechanically either way. A
+flagged draft is stored, not discarded — a silent regeneration loop would hide
+precisely the failure this exists to surface.
+
+Three drivers, `$0` on all three: the **bundled mock model** by default (no
+account, no key, no download), a real local model via `--profile llm` with
+Ollama, or **Groq's free tier** for the hosted demo. The mock and Groq speak the
+same protocol, so the demo runs the hosted code path. To be exact about what the
+mock is: it is a template filler that reads the metric block out of the prompt
+and writes those numbers back — it exists so the pipeline is runnable offline and
+so the guardrail can be triggered on cue, not to stand in for a language model.
+
 Every provisioning adapter points at a bundled mock API server that speaks the
 real request/response shapes — including Monday returning errors as HTTP 200.
 Set real credentials in `.env` and the same code talks to the real Monday.com,
@@ -157,7 +215,11 @@ Two optional extras, both free:
 
 ```bash
 TELEGRAM_BOT_TOKEN=...              # real alerts on your phone; make telegram-chat-id
-docker compose --profile llm up     # add local Ollama for the report generator
+
+# Swap the mock model for a real one running on your machine:
+docker compose --profile llm up
+docker compose exec ollama ollama pull qwen3:4b
+LLM_DRIVER=ollama docker compose up -d app
 ```
 
 ## Stack — open source or free, end to end
@@ -170,19 +232,21 @@ docker compose --profile llm up     # add local Ollama for the report generator
 | Dashboard | Jinja templates + one stylesheet — no framework, no build step | — |
 | **Alerting** | **Telegram Bot API** | Free, unlimited |
 | Provisioning | Slack · Monday.com · Google Drive | Free tiers |
-| **LLM** | **Ollama** locally · **Groq free tier** hosted | **$0**, no card |
+| **LLM** | **Bundled mock model** by default · **Ollama** locally · **Groq free tier** hosted | **$0**, no card |
 | Hosting | Render free web service | Free, no card |
 
 **There is no paid dependency anywhere in this project.** `docker compose up`
-runs the complete system — including the AI report generator, via a local Ollama
-model — with no account, no API key, and no network access. The hosted demo uses
-Groq's free tier (14,400 req/day, no credit card). See
+runs the complete system — including the AI report generator — with no account,
+no API key, and no network access. The hosted demo uses Groq's free tier
+(14,400 req/day, no credit card). See
 [ADR-0007](docs/adr/0007-open-source-stack.md) for the full licence audit and the
 provider evaluation.
 
-The `llm` adapter is provider-agnostic by design: Ollama, any OpenAI-compatible
-endpoint, or Claude, selected by one environment variable. If RMG standardises on
-a specific provider, that's a config change, not a code change.
+The `llm` adapter is provider-agnostic by design: the bundled mock, Ollama, any
+OpenAI-compatible endpoint, or Claude, selected by one environment variable. If
+RMG standardises on a specific provider, that's a config change, not a code
+change — and because the safety check is arithmetic rather than a model, swapping
+the model does not weaken it.
 
 ### Telegram for alerts, Slack for provisioning
 

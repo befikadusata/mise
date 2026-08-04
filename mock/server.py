@@ -343,6 +343,173 @@ async def drive_create_file(request: Request) -> JSONResponse:
     return JSONResponse(record)
 
 
+# ----------------------------------------------------------------------- llm
+
+
+# Be honest about what this is: it is not a language model. It is a template
+# filler that speaks the OpenAI chat-completions protocol, reads the metric
+# block out of the prompt it was given, and writes those exact numbers back in
+# sentences. It exists so `docker compose up` produces a real, end-to-end report
+# with no account, no API key, and no 2.5 GB model download — and so the
+# guardrail can be demonstrated on demand:
+#
+#     curl -XPOST localhost:8081/_mock/failures \
+#          -d '{"target":"llm.generate","mode":"fabricate","times":1}'
+#
+# `fabricate` makes it invent a number and cite an industry average, which is
+# exactly what a real model does wrong. The validator in app/validation.py has
+# to catch it, and the point of that check is that its strength does not depend
+# on which model produced the text — including this one.
+#
+# For an actual model: `docker compose --profile llm up` with LLM_DRIVER=ollama,
+# or Groq's free tier with LLM_DRIVER=openai_compatible.
+
+_METRIC_LINE = re.compile(r"^- (?P<label>[^:]+):\s*(?P<display>.+?)\s*$", re.MULTILINE)
+
+
+@app.post("/llm/v1/chat/completions")
+async def llm_chat_completions(request: Request) -> JSONResponse:
+    body = await request.json()
+
+    mode = None
+    try:
+        await _maybe_fail("llm.generate")
+    except Injected as failure:
+        if failure.mode not in ("fabricate", "rambling", "truncated"):
+            return _llm_failure(failure.mode)
+        # The interesting failures are not HTTP failures. These return 200 with
+        # a perfectly well-formed response containing bad content — which is the
+        # only kind of LLM failure a status code will never tell you about.
+        mode = failure.mode
+
+    prompt = "\n".join(m.get("content", "") for m in body.get("messages", []))
+    text = _compose_recap(_METRIC_LINE.findall(prompt), mode)
+
+    return JSONResponse(
+        {
+            "id": _next_id("chatcmpl-"),
+            "object": "chat.completion",
+            "model": body.get("model", "mock-model"),
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": "stop",
+                }
+            ],
+            # Rough but honest: the adapter debits these against the token
+            # budget, so a plausible number keeps that machinery exercised.
+            "usage": {
+                "prompt_tokens": len(prompt) // 4,
+                "completion_tokens": len(text) // 4,
+                "total_tokens": (len(prompt) + len(text)) // 4,
+            },
+        }
+    )
+
+
+def _llm_failure(mode: str) -> JSONResponse:
+    if mode in ("429", "rate_limited"):
+        return JSONResponse(
+            {"error": {"message": "Rate limit reached", "type": "rate_limit_exceeded"}},
+            status_code=429,
+            headers={"Retry-After": "4"},
+        )
+    if mode == "model_not_found":
+        # What Ollama says before you have pulled the model. Terminal: retrying
+        # will not download it.
+        return JSONResponse({"error": "model 'qwen3:4b' not found"}, status_code=404)
+    if mode == "empty":
+        return JSONResponse(
+            {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}}]}
+        )
+    return JSONResponse(
+        {"error": {"message": f"injected {mode}"}},
+        status_code=int(mode) if mode.isdigit() else 500,
+    )
+
+
+def _compose_recap(metrics: list[tuple[str, str]], mode: str | None) -> str:
+    """Write the recap from the supplied numbers, and only those."""
+    values = {label.strip(): display.strip() for label, display in metrics}
+
+    def value_of(*labels: str) -> str | None:
+        for label in labels:
+            if label in values:
+                return values[label]
+        return None
+
+    views = value_of("Google Business Profile views")
+    directions = value_of("Direction requests")
+    reach = value_of("Instagram accounts reached")
+    followers = value_of("New Instagram followers")
+    reviews = value_of("New Google reviews")
+    rating = value_of("Average review rating")
+    sessions = value_of("Website sessions")
+    opens = value_of("Email open rate")
+    spend = value_of("Google Ads spend")
+    conversions = value_of("Ads-attributed calls and bookings")
+
+    recap = [
+        (
+            f"Your Google listing was seen {views} times last month, and {directions} "
+            "of those people went on to ask for directions to your door. That second "
+            "number is the one we care about most, because it is the one that ends "
+            "with somebody walking in and sitting down."
+        ),
+        (
+            f"On Instagram we reached {reach} accounts and picked up {followers} new "
+            f"followers, which came mostly from the food and kitchen posts. {reviews} "
+            f"guests left you a new Google review, and your rating is sitting at "
+            f"{rating}. Your website had {sessions} visits over the month, and {opens} "
+            "of the people we emailed opened the message — the menu update was the "
+            "one they opened most."
+        ),
+    ]
+    if spend and conversions:
+        recap.append(
+            f"You spent {spend} on Google Ads, and that brought in {conversions} "
+            "calls and bookings we can trace directly back to the campaign rather "
+            "than guess at."
+        )
+    else:
+        recap.append(
+            "All of the above came from the work already in place — no paid "
+            "budget went out this month, so none of these numbers were bought."
+        )
+
+    if mode == "fabricate":
+        # The failure that matters. A number nobody supplied, an unsourceable
+        # comparison, and the confident tone that makes both easy to miss.
+        recap.append(
+            "Compared to the industry average, this puts you roughly 18% ahead "
+            "of similar restaurants in your area."
+        )
+    if mode == "rambling":
+        recap.append(" ".join(["We are delighted with this month's momentum."] * 12))
+
+    recommendations = [
+        (
+            "Post two short kitchen videos a week — they are what pulled the most "
+            "reach for you last month."
+        ),
+        (
+            "Reply to every new review within a day; it is the fastest way to keep "
+            "your rating where it is."
+        ),
+        "Add your updated menu photos to the Google listing before the weekend rush.",
+    ]
+    if mode == "truncated":
+        recommendations = recommendations[:1]
+
+    return (
+        "## Recap\n\n"
+        + "\n\n".join(recap)
+        + "\n\n## Recommendations\n\n"
+        + "\n".join(f"- {line}" for line in recommendations)
+    )
+
+
 # Drive's `q` grammar escapes a quote inside a literal as \'. Parsing that
 # properly here is the point: an adapter that forgets to escape must fail
 # against the mock the same way it would fail against Google.

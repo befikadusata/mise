@@ -62,6 +62,31 @@
 </section>
 {% endif %}
 
+{#
+  Reports get a strip rather than a tile: the interesting number is not how many
+  exist, it is how many are waiting on a person. Rendered only when there are
+  any, so the operator page of a deployment that does not use the generator is
+  not carrying a permanent zero.
+#}
+{% set reports = metrics.reports_total %}
+{% if reports %}
+{% set waiting = reports.get('needs_review', 0) + reports.get('flagged', 0) %}
+<section class="panel panel-strip">
+  <h2>Monthly reports</h2>
+  <p class="strip">
+    <a href="/reports">
+      <strong>{{ waiting }}</strong> waiting for review</a>
+    {% if reports.get('flagged') %}
+      <span class="warn-text">{{ reports.flagged }} flagged by validation</span>
+    {% endif %}
+    {% if reports.get('blocked') %}
+      <span class="warn-text">{{ reports.blocked }} blocked on missing metrics</span>
+    {% endif %}
+    <span class="muted">{{ reports.get('approved', 0) }} approved</span>
+  </p>
+</section>
+{% endif %}
+
 <section class="panel">
   <h2>Runs
     <span class="filters">

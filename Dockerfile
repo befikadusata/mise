@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY mock ./mock
 COPY workflows ./workflows
+COPY prompts ./prompts
 COPY config ./config
 COPY scripts ./scripts
 

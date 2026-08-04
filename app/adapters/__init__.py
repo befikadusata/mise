@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from . import drive, local, monday, slack
+from . import drive, llm, local, monday, reporting, slack
 from .base import AdapterError, ErrorClass, Result
 
 
@@ -32,6 +32,8 @@ REGISTRY: dict[str, dict[str, Action]] = {
     "drive": drive.ACTIONS,
     "email": local.EMAIL_ACTIONS,
     "documents": local.DOCUMENT_ACTIONS,
+    "llm": llm.ACTIONS,
+    "reports": reporting.ACTIONS,
 }
 
 

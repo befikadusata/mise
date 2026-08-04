@@ -9,6 +9,8 @@ JavaScript, and does the client-facing view leak operator internals.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -275,7 +277,139 @@ def test_the_client_view_lists_outstanding_required_documents(payload):
     assert "Available dates for the shoot" in page  # optional, listed separately
 
 
-@pytest.mark.parametrize("path", ["/", "/metrics", "/health"])
+@pytest.mark.parametrize("path", ["/", "/reports", "/metrics", "/health"])
 def test_the_shell_renders_with_no_data_at_all(path):
     """A clean clone opens the dashboard before sending anything to it."""
     assert client.get(path).status_code == 200
+
+
+# ----------------------------------------------------------- report review
+
+
+def _report(status: str = "needs_review", **overrides) -> str:
+    report_id = ulid()
+    fields = {
+        "client_name": "Tony's Pizza & Grill",
+        "output_text": "## Recap\n\nYou were seen 9,400 times.\n\n"
+                       "## Recommendations\n\n- a\n- b\n- c\n",
+        "input_metrics_json": json.dumps(
+            [{"key": "gbp_views", "label": "Google Business Profile views",
+              "value": 9400, "display": "9,400", "source": "gbp_api",
+              "validated_by": "amelia@rmg.example"}]
+        ),
+        "validation_json": json.dumps({"ok": True, "flags": [], "stats": {}}),
+        **overrides,
+    }
+    db.execute(
+        f"""
+        INSERT INTO reports (id, client_id, period, status, created_at,
+                             {', '.join(fields)})
+        VALUES (?, 'tonys-pizza', '2026-07', ?, ?, {', '.join('?' * len(fields))})
+        """,
+        (report_id, status, now_iso(), *fields.values()),
+    )
+    return report_id
+
+
+def test_the_review_screen_shows_the_metrics_beside_the_draft():
+    """Approving without the inputs in view is approving the model's honesty."""
+    page = client.get(f"/reports/{_report()}").text
+
+    assert "You were seen 9,400 times" in page
+    assert "Google Business Profile views" in page
+    assert "amelia@rmg.example" in page  # who validated the number
+
+
+def test_a_flagged_draft_shows_the_flag_and_still_shows_the_draft():
+    report_id = _report(
+        "flagged",
+        validation_json=json.dumps(
+            {
+                "ok": False,
+                "flags": [
+                    {
+                        "code": "unsupported_number",
+                        "message": "“512” does not appear in the supplied metrics",
+                        "evidence": "We gained 512 new followers.",
+                    }
+                ],
+                "stats": {},
+            }
+        ),
+    )
+    page = client.get(f"/reports/{report_id}").text
+
+    assert "does not appear in the supplied metrics" in page
+    assert "We gained 512 new followers." in page
+    # Flagged, not discarded: hiding it would defeat the whole check.
+    assert "You were seen 9,400 times" in page
+
+
+def test_a_blocked_report_explains_itself_and_offers_no_draft():
+    report_id = _report(
+        "blocked",
+        output_text=None,
+        validation_json=json.dumps(
+            {"ok": False,
+             "flags": [{"code": "missing_metric", "message": "no value for email_open_rate"}],
+             "stats": {}},
+        ),
+    )
+    page = client.get(f"/reports/{report_id}").text
+
+    assert "Refused to generate" in page
+    assert "email_open_rate" in page
+    assert "Approve" not in page
+
+
+def test_approving_is_a_form_post_that_works_without_javascript():
+    report_id = _report()
+    response = client.post(
+        f"/reports/{report_id}/review",
+        content="action=approve&reviewer=Amelia&text=Edited+recap+text",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    row = db.query_one("SELECT * FROM reports WHERE id = ?", (report_id,))
+    assert row["status"] == "approved"
+    assert row["reviewed_by"] == "Amelia"
+    assert row["edited_text"] == "Edited recap text"
+
+
+def test_a_refused_review_is_a_message_not_an_error_page():
+    report_id = _report("approved")
+    response = client.post(
+        f"/reports/{report_id}/review",
+        content="action=approve&reviewer=Amelia",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert "nothing%20to%20review" in response.headers["location"]
+
+
+def test_generating_a_report_is_a_form_post_that_creates_a_run():
+    response = client.post(
+        "/reports/generate",
+        content="client_id=tonys-pizza&client_name=Tony%27s&period=2026-07",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    run = db.query_one("SELECT * FROM runs WHERE workflow = 'monthly_report'")
+    assert run is not None
+    assert response.headers["location"].startswith(f"/runs/{run['id']}")
+
+
+def test_the_dashboard_and_the_api_agree_about_a_report():
+    report_id = _report("flagged")
+    page = client.get("/reports").text
+    api = client.get("/api/reports").json()
+
+    assert "Tony&#39;s Pizza &amp; Grill" in page  # escaped, not executed
+    assert api["reports"][0]["id"] == report_id
+    assert api["reports"][0]["status"] == "flagged"

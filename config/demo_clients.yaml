@@ -1,0 +1,55 @@
+# Demo data for the report generator.
+#
+# Three clients, seeded at boot for last month, so a clean clone and the hosted
+# demo (which has no persistent disk) both have something real to report on.
+# Units are not repeated here — they come from `reporting.required_metrics` in
+# rmg.yaml, so there is one declaration of what a metric is.
+#
+# The third client is deliberately broken, and that is the most important row in
+# this file: `the-copper-kettle` is missing its email open rate and has an
+# unvalidated website figure, so its report refuses to generate. Watching the
+# generator decline to write a recap is a better demonstration than watching it
+# write one.
+
+clients:
+  - id: tonys-pizza
+    name: Tony's Pizza & Grill
+    metrics:
+      gbp_views: {value: 9400, source: gbp_api, validated_by: amelia@restaurantmediagroup.example}
+      gbp_direction_requests: {value: 612, source: gbp_api, validated_by: amelia@restaurantmediagroup.example}
+      instagram_reach: {value: 14200, source: meta_api, validated_by: amelia@restaurantmediagroup.example}
+      instagram_followers_gained: {value: 318, source: meta_api, validated_by: amelia@restaurantmediagroup.example}
+      new_reviews: {value: 27, source: gbp_api, validated_by: amelia@restaurantmediagroup.example}
+      average_rating: {value: 4.6, source: gbp_api, validated_by: amelia@restaurantmediagroup.example}
+      website_sessions: {value: 3180, source: sheet, validated_by: amelia@restaurantmediagroup.example}
+      email_open_rate: {value: 38.2, source: sheet, validated_by: amelia@restaurantmediagroup.example}
+
+  # Buys ads and SMS too, so the optional metrics are present and the recap
+  # covers them. Nothing in the workflow changes — the metric list is longer.
+  - id: casa-verde
+    name: Casa Verde Cantina
+    metrics:
+      gbp_views: {value: 15800, source: gbp_api, validated_by: dev@restaurantmediagroup.example}
+      gbp_direction_requests: {value: 1104, source: gbp_api, validated_by: dev@restaurantmediagroup.example}
+      instagram_reach: {value: 22600, source: meta_api, validated_by: dev@restaurantmediagroup.example}
+      instagram_followers_gained: {value: 540, source: meta_api, validated_by: dev@restaurantmediagroup.example}
+      new_reviews: {value: 41, source: gbp_api, validated_by: dev@restaurantmediagroup.example}
+      average_rating: {value: 4.4, source: gbp_api, validated_by: dev@restaurantmediagroup.example}
+      website_sessions: {value: 5260, source: sheet, validated_by: dev@restaurantmediagroup.example}
+      email_open_rate: {value: 31.7, source: sheet, validated_by: dev@restaurantmediagroup.example}
+      ads_spend: {value: 1200, source: manual, validated_by: dev@restaurantmediagroup.example}
+      ads_conversions: {value: 86, source: manual, validated_by: dev@restaurantmediagroup.example}
+      sms_click_rate: {value: 7.4, source: sheet, validated_by: dev@restaurantmediagroup.example}
+
+  # The refusal demo. `email_open_rate` was never entered, and the website
+  # figure is in the sheet but nobody has checked it — which counts as missing.
+  - id: the-copper-kettle
+    name: The Copper Kettle
+    metrics:
+      gbp_views: {value: 4100, source: gbp_api, validated_by: sam@restaurantmediagroup.example}
+      gbp_direction_requests: {value: 233, source: gbp_api, validated_by: sam@restaurantmediagroup.example}
+      instagram_reach: {value: 6900, source: meta_api, validated_by: sam@restaurantmediagroup.example}
+      instagram_followers_gained: {value: 96, source: meta_api, validated_by: sam@restaurantmediagroup.example}
+      new_reviews: {value: 12, source: gbp_api, validated_by: sam@restaurantmediagroup.example}
+      average_rating: {value: 4.8, source: gbp_api, validated_by: sam@restaurantmediagroup.example}
+      website_sessions: {value: 1240, source: sheet}

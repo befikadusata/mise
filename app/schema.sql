@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE TABLE IF NOT EXISTS client_metrics (
     id            TEXT PRIMARY KEY,
     client_id     TEXT NOT NULL,
+    -- Denormalised deliberately. Metrics arrive as rows from a sheet the team
+    -- already maintains, and Mise does not own a client master record — Monday
+    -- does (open question 2 in docs/01-problem-and-scope.md). Inventing a
+    -- `clients` table here would create a second source of truth for the client
+    -- list, which is worse than carrying the name on the row.
+    client_name   TEXT,
     period        TEXT NOT NULL,              -- '2026-07'
     metric_key    TEXT NOT NULL,
     value         REAL NOT NULL,
@@ -126,11 +132,18 @@ CREATE TABLE IF NOT EXISTS client_metrics (
     UNIQUE (client_id, period, metric_key)
 );
 
+-- One report per client per period. Everything needed to reproduce a draft is
+-- on the row: prompt_version + driver + model + input_metrics_json. "Why does
+-- this recap say that" has to stay answerable months later, when the prompt
+-- template has moved on and the model has been swapped.
 CREATE TABLE IF NOT EXISTS reports (
     id                  TEXT PRIMARY KEY,
     client_id           TEXT NOT NULL,
+    client_name         TEXT,
     period              TEXT NOT NULL,
+    -- blocked | needs_review | flagged | approved | rejected
     status              TEXT NOT NULL DEFAULT 'draft',
+    run_id              TEXT,                 -- the run that generated it
     prompt_version      TEXT,
     driver              TEXT,
     model               TEXT,
@@ -141,8 +154,11 @@ CREATE TABLE IF NOT EXISTS reports (
     reviewed_by         TEXT,
     reviewed_at         TEXT,
     created_at          TEXT NOT NULL,
+    updated_at          TEXT,
     UNIQUE (client_id, period)
 );
+
+CREATE INDEX IF NOT EXISTS idx_reports_status ON reports (status, created_at DESC);
 
 -- -------------------------------------------------------------- operations
 

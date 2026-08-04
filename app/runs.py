@@ -93,6 +93,35 @@ def create_run(
     return run_id, False
 
 
+def request_report(client_id: str, client_name: str, period: str) -> tuple[str, bool]:
+    """Ask for a monthly report. Same intake path as a webhook, no HMAC.
+
+    The event key is `(client, period)` on purpose, so pressing *Generate*
+    twice — or a scheduler firing twice on the 1st — produces one run rather
+    than two competing drafts of the same recap. Deliberately regenerating is a
+    **replay** of that run, which is also what makes it re-read the metrics: the
+    usual reason to regenerate is that a number was wrong and has been fixed.
+    """
+    # A caller who knows the display name passes it; a scheduler firing on a
+    # client ID does not, and the name that arrived with the metrics beats one
+    # reconstructed from the slug. "Tonys Pizza" at the top of a recap is the
+    # kind of small wrongness a client notices immediately.
+    if not client_name:
+        row = db.query_one(
+            "SELECT client_name FROM client_metrics "
+            "WHERE client_id = ? AND client_name IS NOT NULL LIMIT 1",
+            (client_id,),
+        )
+        client_name = (row["client_name"] if row else "") or client_id
+
+    return create_run(
+        "monthly_report",
+        {"client_id": client_id, "client_name": client_name, "period": period},
+        source="report_request",
+        source_event_id=f"{client_id}:{period}",
+    )
+
+
 class _Duplicate(Exception):
     """Internal: signals the ON CONFLICT path so the transaction unwinds."""
 

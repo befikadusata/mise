@@ -42,7 +42,10 @@ webhook five times concurrently and prove one board exists.
 **Demoable:** the whole system is now legible to someone who isn't reading the
 code — which is the actual point of a dashboard.
 
-## Milestone 4 — Employee onboarding + documents (~3h)
+## Milestone 4 — Employee onboarding + documents (~3h) — **deferred**
+
+Taken after milestone 5 rather than before it. See
+[If time runs short](#if-time-runs-short) for why.
 
 - `employee_onboarding.yaml` on the same engine. Proves the engine is an engine.
 - Document collection: checklist per workflow, upload endpoint, status
@@ -51,18 +54,41 @@ code — which is the actual point of a dashboard.
 **Demoable:** two structurally different workflows, one orchestrator, zero
 duplicated logic.
 
-## Milestone 5 — AI report generator (~4h)
+## Milestone 5 — AI report generator (~4h) — **built**
 
-- `client_metrics` seeded with realistic figures for three demo clients.
-- Locked, versioned prompt template.
-- `llm` adapter: `ollama` (local default) + `openai_compatible` (Groq hosted),
-  with token-budget reservation against the shared `rate_budget` table.
+- `client_metrics` seeded at boot with realistic figures for three demo clients,
+  for *last month* rather than a date frozen into the repo.
+- Locked, versioned prompt template (`prompts/monthly_report.v1.yaml`), its
+  version stored on every draft it produces.
+- `llm` adapter: `mock` (bundled, default) + `ollama` (local) +
+  `openai_compatible` (Groq hosted), with token-budget reservation against the
+  shared `rate_budget` table.
 - Deterministic post-generation validation: numeric containment, length bounds,
-  banned phrases.
-- Review UI with the input metrics shown next to the draft; approve/edit/reject.
+  banned phrases — no second model call.
+- Review UI with the input metrics beside the draft; save/approve/reject, and
+  the edit distance tracked as a quality signal.
 
-**Demoable:** generate a real recap; then delete a metric and watch the generator
-refuse to run rather than invent one. The refusal is the better demo.
+Built as a **workflow on the existing orchestrator** rather than a new pipeline,
+which is what gives it retry, dead-lettering, alerting and replay for free —
+`workflows/monthly_report.yaml`, three steps: deterministic gate → model →
+deterministic check.
+
+One departure from the plan above: the default driver is the **bundled mock
+model**, not Ollama. Ollama pulls ~2.5 GB before it answers anything, and
+`docker compose up` had to produce a real report without that wait. The mock
+speaks the same OpenAI protocol Groq does, so the demo runs the hosted code
+path; it is a template filler and the README says so.
+
+**Demoable:**
+
+```bash
+make report                  # a recap generated from validated metrics
+make report-blocked          # a metric is missing → it refuses, and says which
+make report-hallucination    # the model invents a number → the check catches it
+```
+
+The second is the better demo, and the third is the one that shows *why* the
+check is arithmetic rather than another model.
 
 ## Milestone 6 — Ship (~3h)
 
@@ -82,7 +108,12 @@ Cut in this order, and say so in the README rather than quietly shipping less:
 1. **Intake normaliser** (AI feature 2) — nice, not load-bearing.
 2. **Document verification assist** (AI feature 3) — same.
 3. **Employee onboarding** — one YAML file; cheap to add later, and its absence
-   doesn't undermine any claim the project makes.
+   doesn't undermine any claim the project makes. **Cut**, for now: milestone 5
+   was taken first because the role is *AI Automation Engineer* and a project
+   with no AI in it was the bigger gap. `monthly_report.yaml` demonstrates the
+   same "second workflow, same engine, zero branching" property that
+   `employee_onboarding.yaml` was there to demonstrate — and it is structurally
+   further from client onboarding than an employee flow would have been.
 4. **Scheduled reminders** — the collection tracking still works without them.
 
 **Never cut:** idempotency, retry/DLQ, the dashboard's failure view. Those are
@@ -91,12 +122,15 @@ project was specifically designed not to be.
 
 ## Definition of done
 
-- [ ] `docker compose up` works from a clean clone with **no credentials and no
-      accounts** — including the AI report generator, via local Ollama.
-- [ ] `make prove-idempotency` passes.
-- [ ] A deliberately failed step is visible, alerted, and replayable from the UI.
-- [ ] Both workflows run on the same orchestrator with no branching in the engine.
-- [ ] A report generates; a report with missing metrics refuses to.
+- [x] `docker compose up` works from a clean clone with **no credentials and no
+      accounts** — including the AI report generator, via the bundled mock model
+      (or a real local one with `--profile llm`).
+- [x] `make prove-idempotency` passes (14 checks).
+- [x] A deliberately failed step is visible, alerted, and replayable from the UI.
+- [x] Two workflows — client onboarding and the monthly report — run on the same
+      orchestrator with no branching in the engine. (`employee_onboarding.yaml`
+      would be a third; it is deferred, not blocked.)
+- [x] A report generates; a report with missing metrics refuses to, and says which.
 - [ ] Real credentials in `.env` switch adapters to live APIs without code changes.
 - [ ] **Total spend to build, run, and host: $0.** No credit card entered anywhere.
 - [ ] Every design doc matches what was actually built. Where it doesn't, the doc

@@ -25,12 +25,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import db, reads, replay, workflows
+from . import db, reads, replay, review, runs, seed, workflows
 from .config import get_settings
 
 router = APIRouter(include_in_schema=False)
@@ -228,10 +229,64 @@ def tracker_page(request: Request, run_id: str):
     )
 
 
+# ----------------------------------------------------------------- reports
+
+
+@router.get("/reports")
+def reports_page(request: Request):
+    """Every report, and every client who could have one.
+
+    Both halves matter: a client with metrics and no report is the actionable
+    row, and a client whose metrics are not all validated is the row that
+    explains why the button will refuse.
+    """
+    return templates.TemplateResponse(
+        request,
+        "reports.html",
+        _context(
+            request,
+            reports=reads.report_list(),
+            clients=reads.reportable_clients(),
+            driver=get_settings().llm_driver,
+            model=get_settings().llm_model,
+        ),
+    )
+
+
+@router.get("/reports/{report_id}")
+def report_page(request: Request, report_id: str):
+    """The review screen: the draft, and the exact numbers it was given.
+
+    Side by side deliberately. Asking someone to approve client-facing copy
+    without showing them the inputs is asking them to approve the model's
+    honesty, which is not a thing a person can assess by reading fluent prose.
+    """
+    report = reads.report_detail(report_id)
+    if not report:
+        raise HTTPException(404, "report not found")
+
+    return templates.TemplateResponse(
+        request,
+        "report.html",
+        _context(request, report=report, live=report["status"] == "draft"),
+    )
+
+
 # ----------------------------------------------------------------- actions
 # Form posts, not fetch calls: these have to work on a page whose JavaScript
 # never loaded. Each redirects with a message rather than rendering a result,
 # so a refresh after acting does not re-submit the action.
+
+
+async def _form(request: Request) -> dict[str, str]:
+    """Parse an `application/x-www-form-urlencoded` body.
+
+    Starlette's `request.form()` asserts on `python-multipart` even for
+    urlencoded bodies, and one textarea is not worth a dependency — this is what
+    that dependency would do for this form.
+    """
+    body = (await request.body()).decode("utf-8", "replace")
+    return {key: values[0] for key, values in parse_qs(body, keep_blank_values=True).items()}
 
 
 def _back(run_id: str, message: str) -> RedirectResponse:
@@ -262,3 +317,37 @@ def retry_action(step_id: str):
     except replay.ReplayError as exc:
         return _back(run_id["run_id"], f"Retry refused — {exc}")
     return _back(result["run_id"], f"Re-queued {result['step_key']}")
+
+
+@router.post("/reports/generate")
+async def generate_action(request: Request):
+    form = await _form(request)
+    client_id = form.get("client_id", "")
+    period = form.get("period", "") or seed.previous_month()
+    if not client_id:
+        return RedirectResponse("/reports?flash=No+client+selected", status_code=303)
+
+    run_id, duplicate = runs.request_report(
+        client_id, form.get("client_name") or client_id, period
+    )
+    note = "Report already requested — showing that run" if duplicate else "Generating"
+    return RedirectResponse(f"/runs/{run_id}?flash={note}", status_code=303)
+
+
+@router.post("/reports/{report_id}/review")
+async def review_action(report_id: str, request: Request):
+    form = await _form(request)
+    try:
+        result = review.act(
+            report_id,
+            form.get("action", review.SAVE),
+            text=form.get("text"),
+            reviewer=form.get("reviewer", ""),
+        )
+    except review.ReviewError as exc:
+        return RedirectResponse(f"/reports/{report_id}?flash={exc}", status_code=303)
+
+    edited = " with your edits" if result["edited"] else ""
+    return RedirectResponse(
+        f"/reports/{report_id}?flash=Report {result['status']}{edited}", status_code=303
+    )

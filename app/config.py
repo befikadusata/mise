@@ -74,6 +74,36 @@ class Settings(BaseSettings):
     rate_budget_reserve_ratio: float = 0.1
     rate_budget_defer_seconds: float = 60.0
 
+    # --- llm --------------------------------------------------------------
+    # Three drivers, one request shape between two of them:
+    #
+    #   mock                the bundled mock model — $0, offline, no download
+    #   ollama              a real local model (`docker compose --profile llm up`)
+    #   openai_compatible   Groq's free tier, or any OpenAI-shaped endpoint
+    #
+    # `mock` and `openai_compatible` speak the *same* protocol at different base
+    # URLs, exactly like the provisioning adapters: the demo exercises the same
+    # parsing and error handling the hosted deployment runs (ADR-0002).
+    llm_driver: str = "mock"
+    llm_base_url: str = "http://ollama:11434"
+    llm_api_key: str = ""
+    llm_model: str = "qwen3:4b"
+    llm_max_tokens: int = 700
+    # Low, not zero. A recap is constrained generation from supplied numbers;
+    # sampling variety buys nothing and costs reproducibility.
+    llm_temperature: float = 0.2
+    # Groq's free tier is 6,000 tokens/minute. Reports queue rather than fan
+    # out — a report that generates a minute late is invisible, a 429 halfway
+    # through a batch is not.
+    llm_tokens_per_minute: int = 6000
+
+    # --- demo data --------------------------------------------------------
+    # Seeded at boot when `client_metrics` is empty, so a clean clone and the
+    # hosted demo (no persistent disk) both have something to report on.
+    seed_demo_data: bool = True
+    demo_clients_file: str = str(ROOT / "config" / "demo_clients.yaml")
+    prompts_dir: str = str(ROOT / "prompts")
+
     # --- notifications ----------------------------------------------------
     notify_driver: str = "telegram"
     telegram_bot_token: str = ""
@@ -92,6 +122,13 @@ class Settings(BaseSettings):
         The mock server mounts each vendor under its own prefix so the adapter's
         request paths are byte-identical in both modes.
         """
+        if adapter == "llm":
+            # The LLM has its own switch. Someone running the provisioning
+            # mocks may still want a real local model, and tying the two
+            # together would make that a code change.
+            if self.llm_driver == "mock":
+                return f"{self.mock_base_url}/llm/v1"
+            return self.llm_base_url
         if self.mock_mode:
             return f"{self.mock_base_url}/{adapter}"
         return {
@@ -101,6 +138,8 @@ class Settings(BaseSettings):
         }[adapter]
 
     def token(self, adapter: str) -> str:
+        if adapter == "llm":
+            return self.llm_api_key
         if self.mock_mode:
             return "mock-token"
         return {

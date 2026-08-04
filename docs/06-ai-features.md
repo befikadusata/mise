@@ -30,18 +30,69 @@ recap sent to a restaurant owner is not a bug you get to fix quietly.
 
 ### Pipeline
 
+**Built as a workflow on the same orchestrator**, not as a special case in the
+engine — `workflows/monthly_report.yaml`, three steps, same intake path:
+
 ```
-scheduled (1st of month) or on-demand
-  ├─ Load client_metrics for (client, period)
-  ├─ Assert every required metric present and validated_by IS NOT NULL
-  │    └─ else → status=blocked, Slack the account manager the missing list
-  ├─ Render locked prompt template (versioned, stored with the output)
-  ├─ Reserve LLM token budget (Groq: 6,000 TPM ≈ 2 reports/min) — queue, don't fan out
-  ├─ llm adapter → ollama (local) | groq free tier (hosted)
-  ├─ Post-generation validation (below)
-  ├─ Persist report: status=needs_review, with prompt_version + model + inputs
-  └─ Telegram the AM a review link
+POST /api/reports {client_id, period}      # or the 1st-of-month scheduler
+  │
+  ├─ metrics_gate   (reports.load_metrics)  deterministic
+  │    ├─ Load client_metrics for (client, period)
+  │    ├─ Assert every required metric present AND validated_by IS NOT NULL
+  │    └─ else → report status=blocked, dead letter with the missing list, alert
+  │
+  ├─ draft          (llm.generate)          the only non-deterministic step
+  │    ├─ Render locked prompt template (versioned, stored with the output)
+  │    ├─ Token budget reserved before the call (Groq: 6,000 TPM) — queue, don't fan out
+  │    └─ mock (bundled) | ollama (local) | openai_compatible (Groq free tier)
+  │
+  └─ review_gate    (reports.store_draft)   deterministic
+       ├─ Numeric containment, shape, banned phrases (app/validation.py)
+       ├─ Persist: status=needs_review | flagged, with prompt_version + driver
+       │  + model + input_metrics_json
+       └─ Telegram the AM a review link
 ```
+
+Running it through the orchestrator is not a stunt — it is why the report
+generator gets retry with backoff, a dead letter carrying the exact prompt and
+response, an alert, and one-click replay without a line of code written for any
+of them. The shape is deliberate: **deterministic gate → model → deterministic
+check**. The model is the only step that cannot fail safely on its own, which is
+why it is the only one with something checking it on both sides.
+
+The `draft` step writes no `remote_id`, so nothing enters the idempotency ledger
+and a replay genuinely re-drafts. That is correct for this action specifically:
+regenerating a draft is cheap and reversible, unlike re-provisioning a client
+board. Replaying is also how an operator regenerates after fixing a number —
+`mode=all` re-runs the gate, so the corrected metric is picked up.
+
+### Three drivers, two protocols
+
+| Driver | What it is | Cost | When |
+|---|---|---|---|
+| `mock` (default) | The bundled mock server, speaking OpenAI chat-completions | $0 | `docker compose up` — no account, no key, no download |
+| `ollama` | A real open-weight model on your own machine | $0 | `docker compose --profile llm up` |
+| `openai_compatible` | Groq's free tier, or any OpenAI-shaped endpoint | $0 | The hosted demo |
+
+`mock` and `openai_compatible` are the **same code path** at different base
+URLs, exactly as `MOCK_MODE` works for Monday and Slack
+([ADR-0002](adr/0002-adapter-seam.md)) — so the demo exercises the parsing,
+error classification, and token accounting that the hosted deployment runs.
+
+Be precise about what the mock model is: **a template filler, not a language
+model.** It reads the metric block out of the prompt and writes those exact
+numbers back in sentences. It is there so the pipeline is runnable end to end on
+a clean clone, and so the guardrail can be demonstrated on cue:
+
+```bash
+make report-hallucination   # the model invents a figure; the check catches it
+```
+
+That injects `mode=fabricate`, which makes the mock write *"Compared to the
+industry average, this puts you roughly 18% ahead of similar restaurants"* — an
+invented number and an unsourceable comparison, the two things a real model
+actually gets wrong in client-facing copy. Both are caught. The check does not
+know or care which driver produced the text, which is the entire point.
 
 ### Why an open-weight model is enough
 
@@ -84,25 +135,50 @@ later.
 
 ### Post-generation validation
 
-Before a draft is stored, a deterministic check runs — no second model call:
+Before a draft is stored, a deterministic check runs — no second model call
+(`app/validation.py`):
 
 1. **Numeric containment.** Every number in the output must appear in the input
    metrics (allowing formatting variance: `9,400` ≡ `9400`). A number that
-   doesn't trace back to an input marks the draft `flagged` and highlights the
-   offending sentence in the review UI.
+   doesn't trace back to an input marks the draft `flagged` and shows the
+   offending **sentence** in the review UI, not a line number.
 2. **Length bounds.** Recap within 100–200 words; exactly three recommendations.
 3. **Banned-phrase scan.** No "industry average," "typically," "studies show" —
    the vocabulary of claims we can't source.
 
+The period is passed as an allowed number, so *"July 2026"* is not reported as a
+fabricated 2026. That exception is explicit and narrow; the alternative — a
+tolerance band, or ignoring four-digit numbers — would have quietly created a
+hole big enough for a real metric to hide in.
+
 Failing (1) doesn't discard the draft; it surfaces the problem to the reviewer.
 A silent regeneration loop would hide exactly the failure mode we most want to
-see.
+see. For the same reason a flagged draft is a **successful** step: the pipeline
+did its job, and alerting "report generation failed" for a report that generated
+fine and needs thirty seconds of editing would train people to ignore the alert.
+
+The thresholds and the banned list live in `config/rmg.yaml`, not in code —
+which metrics a recap covers and which phrases are off-limits are
+account-management decisions, and an account director should be able to change
+them without a deploy.
 
 ### The review gate
 
-Every report lands in `needs_review`. The reviewer sees the draft, the exact
-metrics it was given, and any validation flags — then edits and approves, or
-rejects with a reason.
+Every report lands in `needs_review` (or `flagged`). The reviewer sees the
+draft, the exact metrics it was given side by side with it, and any validation
+flags quoted against the sentence that caused them — then edits and approves, or
+rejects.
+
+Showing the inputs is not decoration. Approving a recap without them is
+approving the model's *honesty*, and no one can assess that by reading fluent
+prose. The metric's display string is computed once and used in both the prompt
+and the review table, so the number the reviewer checks against is provably the
+number the model was handed.
+
+Approval is a one-way door until it is deliberately reopened: regenerating a
+report that is already `approved` is refused, and the operator has to reject it
+first. That is the correct amount of friction for overwriting copy a human
+signed off on.
 
 `edited_text` is stored alongside `output_text`. The edit distance between them
 is a free, honest quality metric: if reviewers are rewriting 60% of every recap,
@@ -117,6 +193,11 @@ client-facing copy.
 ---
 
 ## 2. Intake normaliser
+
+> **Not built.** Feature 1 is; this and feature 3 are the first two things the
+> build plan cuts ([07](07-build-plan.md#if-time-runs-short)), and they were
+> cut. The design stands and the `llm` adapter they would use is already here —
+> what follows is the plan, not a description of running code.
 
 Real intake forms produce real free text: *"we want social + some photos, maybe
 ads down the line, and the website needs help."* Someone reads that and manually
@@ -141,6 +222,9 @@ letting it proceed on a guess.
 ---
 
 ## 3. Document verification assist
+
+> **Not built**, for the same reason. The `documents.verification_json` column
+> it writes to exists; nothing writes to it yet.
 
 When a document is uploaded to a collection checklist, an advisory check runs:
 is this plausibly the requested document, does it appear complete, is a signature

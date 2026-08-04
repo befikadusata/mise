@@ -117,18 +117,29 @@ channel creation have no dependency on each other and shouldn't be serialised.
 
 ### 3. Reporting
 
-Runs on a schedule (or on demand from the dashboard):
+Not a second pipeline — **the same one**. `workflows/monthly_report.yaml` is
+three steps on the orchestrator above, triggered by `POST /api/reports` (or the
+dashboard button, or a scheduler on the 1st):
 
 ```
-├─ Load the month's validated metrics for the client
-├─ Refuse to proceed if any required metric is missing   ← no gap-filling
-├─ Render the locked prompt template
-├─ Reserve an LLM token budget; defer if the rate window is spent
-├─ Call the llm adapter (ollama local / groq hosted), server-side
-├─ Deterministic validation: numeric containment, length, banned phrases
-├─ Persist the draft with status=needs_review
-└─ Telegram the account manager a review link
+├─ metrics_gate  reports.load_metrics   deterministic
+│    ├─ Load the month's metrics for the client
+│    └─ Refuse if any required one is missing or unvalidated  ← no gap-filling
+├─ draft         llm.generate           the only non-deterministic step
+│    ├─ Render the locked, versioned prompt template
+│    ├─ Reserve an LLM token budget; defer if the rate window is spent
+│    └─ mock (bundled) / ollama (local) / groq (hosted), server-side
+└─ review_gate   reports.store_draft    deterministic
+     ├─ Numeric containment, length bounds, banned phrases
+     ├─ Persist with status=needs_review or flagged, plus everything needed
+     │  to reproduce it: prompt_version, driver, model, input metrics
+     └─ Telegram the account manager a review link
 ```
+
+Because it is a workflow, the refusal at the gate is an ordinary dead letter: it
+alerts, it carries the missing metric names, and it replays with one click once
+the number lands. None of that was written for the report generator
+([06](06-ai-features.md)).
 
 ## Workflow definition format
 
@@ -241,7 +252,10 @@ stylesheet, and a 60-line script.
 | `POST /steps/{id}/retry` | Re-queue one step |
 | `POST /runs/{id}/replay?mode=failed\|all` | Re-queue the failed steps, or every step |
 | `GET /onboarding/{run_id}` | Client-facing progress tracker: N of M complete, outstanding documents |
-| `GET /reports` | Report drafts awaiting review *(milestone 5)* |
+| `GET /reports` | Every report and its validation state; every client with metrics on file |
+| `GET /reports/{id}` | The review screen: draft, the metrics it was given, validation flags |
+| `POST /reports/generate` | Request a report for one client and period |
+| `POST /reports/{id}/review` | Save edits, approve, or reject |
 | `GET /health` · `GET /metrics` | Liveness and operational counters |
 
 The per-attempt request/response detail is the feature that makes this a
@@ -290,6 +304,13 @@ be onboarded twice (a second location, a re-signed contract), and a URL that
 silently shows the wrong one is worse than a long URL. A real deployment reaches
 it through a signed link in the welcome email; the demo link is unauthenticated
 and says so.
+
+One dependency note, because it shaped two designs: the app has **no form
+parser**. Starlette's `request.form()` asserts on `python-multipart` even for
+urlencoded bodies, and neither the replay mode selector nor the review textarea
+justified a dependency — the mode rides in the query string, and the review form
+is parsed with three lines of `urllib.parse.parse_qs`. The forms are still
+ordinary HTML forms that work without JavaScript.
 
 ## Deployment
 

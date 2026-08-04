@@ -317,6 +317,62 @@ pre {
 .tracker-foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .demo-note { font-size: 12px; color: var(--muted); }
 
+/* ----------------------------------------------------------------- reports */
+
+.panel-strip { padding: 14px 20px; }
+.strip { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; margin: 0; font-size: 14px; }
+.strip a { text-decoration: none; }
+.strip strong { font-size: 20px; color: var(--ink); }
+
+/* Draft on the left, the numbers it was given on the right. They collapse to
+   one column on a narrow screen, inputs first — the reviewer is checking the
+   copy against the data, and the data is the part they cannot reconstruct. */
+.review { display: grid; grid-template-columns: 1fr; gap: 20px; }
+@media (min-width: 900px) {
+  .review { grid-template-columns: 1.35fr 1fr; align-items: start; }
+}
+
+.review textarea {
+  width: 100%; font: inherit; line-height: 1.6; padding: 14px;
+  background: var(--bg); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius); resize: vertical;
+}
+.review textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.review textarea[readonly] { color: var(--muted); }
+.review .actions { margin: 12px 0 0; justify-content: flex-end; }
+
+.text-input {
+  font: inherit; font-size: 13px; padding: 6px 10px; width: 150px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+
+.metrics .metric-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; white-space: nowrap; }
+/* The label is what the reviewer reads; the validator's address is provenance
+   they only need when something looks wrong. Give the label the room, and let
+   the address wrap instead of squeezing the metric name into four lines. */
+.metrics { table-layout: fixed; }
+.metrics th:first-child { width: 40%; }
+/* Wide enough for "4.4 stars" without the value colliding with provenance. */
+.metrics th:nth-child(2) { width: 23%; }
+.metrics .provenance { font-size: 12px; overflow-wrap: break-word; }
+
+.flags { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.flags li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.flags li:last-child { border-bottom: none; }
+.flags code { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: var(--code-bg); margin-right: 8px; }
+.flags blockquote {
+  margin: 6px 0 0; padding-left: 12px; color: var(--muted);
+  border-left: 2px solid var(--danger); font-style: italic;
+}
+
+.pill-flagged  { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.pill-blocked  { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.pill-needs_review { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }
+.pill-approved { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.pill-rejected { color: var(--muted); border-style: dashed; border-color: var(--line); }
+.pill-draft    { color: var(--muted); background: var(--code-bg); }
+
 @media (max-width: 720px) {
   .step-key { min-width: 0; }
   .step-facts { display: none; }

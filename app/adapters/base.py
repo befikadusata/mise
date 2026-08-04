@@ -109,8 +109,13 @@ class VendorClient:
         settings = get_settings()
         url = settings.endpoint(self.adapter).rstrip("/") + path
 
+        # No header at all when there is no token, rather than an empty bearer.
+        # A local model needs no credential, and `Authorization: Bearer ` is not
+        # merely useless — httpx rejects it as an illegal header value, so the
+        # request would fail before it left the process.
+        token = settings.token(self.adapter)
         merged = {
-            "Authorization": f"Bearer {settings.token(self.adapter)}",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
             "Content-Type": "application/json",
             **(headers or {}),
         }

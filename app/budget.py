@@ -36,6 +36,10 @@ def _limits(adapter: str) -> dict | None:
 
     An adapter without limits is never deferred. Inventing a budget we cannot
     justify would produce delays nobody can explain.
+
+    The dimensions differ per vendor and that is the point: Monday's binding
+    constraint is calls per day, the LLM's is tokens per minute. A single
+    "requests per second" counter would miss both.
     """
     settings = get_settings()
     if adapter == "monday":
@@ -43,6 +47,8 @@ def _limits(adapter: str) -> dict | None:
             "daily_calls": settings.monday_daily_call_limit,
             "complexity_per_minute": settings.monday_complexity_per_minute,
         }
+    if adapter == "llm":
+        return {"tokens_per_minute": settings.llm_tokens_per_minute}
     return None
 
 
@@ -95,10 +101,17 @@ def snapshot(adapter: str) -> dict:
         "tokens_this_minute": minute["tokens"],
         "daily_call_limit": None,
         "daily_calls_remaining": None,
+        "token_limit_per_minute": None,
+        "tokens_remaining_this_minute": None,
     }
-    if limits:
+    if limits and limits.get("daily_calls"):
         result["daily_call_limit"] = limits["daily_calls"]
         result["daily_calls_remaining"] = max(0, limits["daily_calls"] - day["calls"])
+    if limits and limits.get("tokens_per_minute"):
+        result["token_limit_per_minute"] = limits["tokens_per_minute"]
+        result["tokens_remaining_this_minute"] = max(
+            0, limits["tokens_per_minute"] - minute["tokens"]
+        )
     return result
 
 
@@ -114,9 +127,19 @@ def defer_seconds(adapter: str) -> float | None:
         return None
 
     settings = get_settings()
-    used = _used(adapter, _day())["calls"]
-    reserve = limits["daily_calls"] * settings.rate_budget_reserve_ratio
+    ratio = settings.rate_budget_reserve_ratio
 
-    if limits["daily_calls"] - used <= reserve:
-        return settings.rate_budget_defer_seconds
+    if daily := limits.get("daily_calls"):
+        used = _used(adapter, _day())["calls"]
+        if daily - used <= daily * ratio:
+            return settings.rate_budget_defer_seconds
+
+    # Tokens are minute-scoped, so the hold only has to outlast the window.
+    # Reports queue rather than fan out: a recap that generates a minute late
+    # is invisible, a 429 in the middle of a batch is not.
+    if per_minute := limits.get("tokens_per_minute"):
+        used = _used(adapter, _minute())["tokens"]
+        if per_minute - used <= per_minute * ratio:
+            return settings.rate_budget_defer_seconds
+
     return None

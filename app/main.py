@@ -15,7 +15,18 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
-from . import dashboard, db, reads, replay, webhooks, worker, workflows
+from . import (
+    dashboard,
+    db,
+    reads,
+    replay,
+    review,
+    runs,
+    seed,
+    webhooks,
+    worker,
+    workflows,
+)
 from .config import get_settings
 
 logging.basicConfig(
@@ -34,7 +45,12 @@ async def lifespan(app: FastAPI):
     # rather than halfway through provisioning a client.
     loaded = workflows.load_all()
     log.info("loaded %d workflow(s): %s", len(loaded), ", ".join(sorted(loaded)))
-    log.info("mock_mode=%s", settings.mock_mode)
+    log.info("mock_mode=%s llm_driver=%s", settings.mock_mode, settings.llm_driver)
+
+    # The hosted demo has no persistent disk, so this is what stands between a
+    # reviewer and an empty reports page.
+    if seeded := seed.seed_demo_data():
+        log.info("seeded %d demo metric(s)", seeded)
 
     stop = asyncio.Event()
     task: asyncio.Task | None = None
@@ -107,6 +123,48 @@ def retry_step(step_id: str) -> dict:
     try:
         return replay.retry_step(step_id)
     except replay.ReplayError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@api.get("/reports")
+def list_reports(limit: int = 50) -> dict:
+    return {"reports": reads.report_list(limit=limit), "clients": reads.reportable_clients()}
+
+
+@api.get("/reports/{report_id}")
+def get_report(report_id: str) -> dict:
+    report = reads.report_detail(report_id)
+    if not report:
+        raise HTTPException(404, "report not found")
+    return report
+
+
+@api.post("/reports")
+def create_report(body: dict) -> dict:
+    """Request a monthly report. Idempotent per (client, period).
+
+    The scheduled trigger on the 1st of the month posts exactly this.
+    """
+    for key in ("client_id", "period"):
+        if not body.get(key):
+            raise HTTPException(400, f"missing '{key}'")
+    # An absent name is resolved from the metrics rather than from the id.
+    run_id, duplicate = runs.request_report(
+        body["client_id"], body.get("client_name") or "", body["period"]
+    )
+    return {"run_id": run_id, "status": "duplicate" if duplicate else "accepted"}
+
+
+@api.post("/reports/{report_id}/review")
+def review_report(report_id: str, body: dict) -> dict:
+    try:
+        return review.act(
+            report_id,
+            body.get("action", review.SAVE),
+            text=body.get("text"),
+            reviewer=body.get("reviewer", ""),
+        )
+    except review.ReviewError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 

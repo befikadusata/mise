@@ -1,0 +1,67 @@
+# Monthly performance report.
+#
+# The same orchestrator that provisions a client board runs the AI feature, and
+# that is not a stunt: the report generator gets retry with backoff, a dead
+# letter with the exact prompt and response attached, an alert, and one-click
+# replay for free — because it is a workflow, not a special case in the engine.
+#
+# Note the shape: deterministic gate -> model -> deterministic check. The model
+# is in the middle, and it is the only step that cannot fail safely on its own,
+# which is why it is the only one with something checking it on both sides
+# (docs/06-ai-features.md).
+
+name: monthly_report
+version: 1
+
+inputs:
+  required:
+    - client_id
+    - client_name
+    - period
+
+steps:
+  - id: metrics_gate
+    label: "Check every metric is present and human-validated"
+    adapter: reports
+    action: load_metrics
+    # One attempt. A number nobody has entered will not appear because we asked
+    # again four seconds later — this dead-letters immediately, with the missing
+    # list attached, and replays the moment the number lands.
+    max_attempts: 1
+    inputs:
+      client_id: "{{ client_id }}"
+      client_name: "{{ client_name }}"
+      period: "{{ period }}"
+      required: "{{ config.reporting.required_metrics }}"
+      optional: "{{ config.reporting.optional_metrics }}"
+
+  - id: draft
+    label: "Write the first draft"
+    adapter: llm
+    action: generate
+    depends_on: [metrics_gate]
+    max_attempts: 3
+    inputs:
+      prompt_version: "{{ config.reporting.prompt_version }}"
+      client_name: "{{ client_name }}"
+      period: "{{ period }}"
+      # The closed set. Everything the model is allowed to know about this
+      # client's month, already validated by a human upstream.
+      metrics: "{{ steps.metrics_gate.output.metrics }}"
+
+  - id: review_gate
+    label: "Check the draft against the numbers it was given"
+    adapter: reports
+    action: store_draft
+    depends_on: [draft]
+    max_attempts: 1
+    inputs:
+      report_id: "{{ steps.metrics_gate.output.report_id }}"
+      client_name: "{{ client_name }}"
+      period: "{{ period }}"
+      text: "{{ steps.draft.output.text }}"
+      driver: "{{ steps.draft.output.driver }}"
+      model: "{{ steps.draft.output.model }}"
+      prompt_version: "{{ steps.draft.output.prompt_version }}"
+      metrics: "{{ steps.metrics_gate.output.metrics }}"
+      rules: "{{ config.reporting.rules }}"

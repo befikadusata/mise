@@ -163,21 +163,39 @@ metric doesn't require a migration.
 | Column | Notes |
 |---|---|
 | `client_id` / `period` (`2026-07`) / `metric_key` / `value` | |
+| `client_name` | Denormalised on purpose — see below |
+| `unit` | `%`, `$`, `stars`, or null. Only where the number is ambiguous without one; the label already says "views" |
 | `source` | `manual` \| `sheet` \| `gbp_api` \| `meta_api` — provenance matters |
 | `validated_by` / `validated_at` | The human gate before anything reaches the model |
+
+`client_name` sits on the metric row rather than in a `clients` table because
+Mise does not own the client list — Monday does (open question 2 in
+[01](01-problem-and-scope.md#open-questions)). Metrics arrive as rows from a
+sheet the team already maintains, and inventing a client master record here
+would create a second source of truth for something we are not the system of
+record for.
 
 ### `reports`
 
 | Column | Notes |
 |---|---|
-| `id` / `client_id` / `period` | Unique together |
-| `status` | `draft` \| `needs_review` \| `approved` \| `sent` |
+| `id` / `client_id` / `period` | Unique together — one report per client per month |
+| `client_name` | As above |
+| `status` | `draft` \| `blocked` \| `needs_review` \| `flagged` \| `approved` \| `rejected` |
+| `run_id` | The run that produced it; how *regenerate* becomes *replay* |
 | `prompt_version` | Which locked template produced it — reproducibility |
-| `driver` / `model` | `ollama`/`qwen3:4b` locally, `groq`/`<llama-class>` hosted — the same report may be regenerated on a different backend, so both are recorded |
+| `driver` / `model` | `mock`/`mock-model` by default, `ollama`/`qwen3:4b` locally, `openai_compatible`/`<llama-class>` on Groq — the same report may be regenerated on a different backend, so both are recorded |
 | `input_metrics_json` | Exactly what the model was given |
-| `output_text` | The draft |
+| `output_text` | The draft, never overwritten |
 | `edited_text` | What the human actually sent, when it differs |
-| `reviewed_by` / `reviewed_at` | |
+| `validation_json` | The deterministic check's verdict, flags, and evidence |
+| `reviewed_by` / `reviewed_at` | Never `system` |
+
+Two statuses carry most of the meaning. **`blocked`** is written *before* the
+model is called and means the run refused: a required metric was missing or
+unvalidated, and the flags say which. **`flagged`** means a draft exists and
+failed a check — the text is still stored, because hiding it would defeat the
+check.
 
 Storing `input_metrics_json` alongside the output is deliberate: when an owner
 disputes a number in a recap, the answer has to be retrievable, not
