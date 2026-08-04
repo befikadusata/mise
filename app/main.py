@@ -27,7 +27,7 @@ from . import (
     worker,
     workflows,
 )
-from .config import get_settings
+from .config import MOCK_MOUNT, get_settings
 
 logging.basicConfig(
     level=get_settings().log_level,
@@ -75,6 +75,18 @@ app = FastAPI(
 )
 app.include_router(webhooks.router)
 app.include_router(dashboard.router)
+
+if get_settings().mock_embedded:
+    # A free Render web service is one container, so the mock vendor APIs ride
+    # along inside this process rather than becoming a second service that also
+    # sleeps after fifteen minutes and has to be woken separately (ADR-0008).
+    #
+    # The import is inside the branch on purpose: a deployment running against
+    # real vendors should not have the mock server in its route table at all.
+    from mock.server import app as mock_app
+
+    app.mount(MOCK_MOUNT, mock_app)
+    log.info("mock vendor APIs mounted in-process at %s", MOCK_MOUNT)
 app.mount(
     "/static",
     StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),

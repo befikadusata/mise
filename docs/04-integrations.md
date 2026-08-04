@@ -254,10 +254,17 @@ report.
 
 | Driver | Config | Cost | Used for |
 |---|---|---|---|
-| `ollama` | `LLM_MODEL=qwen3:4b` | **$0** — MIT, offline, no account | **`docker compose up` default** |
-| `openai_compatible` | `LLM_BASE_URL=https://api.groq.com/openai/v1` | **$0**, no card | **Hosted demo default** |
+| `mock` | — | **$0** — offline, no account, no download | **`docker compose up` default** |
+| `ollama` | `LLM_MODEL=qwen3:4b` | **$0** — MIT, offline, no account | `docker compose --profile llm up` |
+| `openai_compatible` | `LLM_BASE_URL=https://api.groq.com/openai/v1`<br>`LLM_MODEL=llama-3.1-8b-instant` | **$0**, no card | **Hosted demo default** |
 | `openai_compatible` | `LLM_BASE_URL=https://openrouter.ai/api/v1` | $0 (50 req/day) | Documented fallback |
-| `anthropic` | `LLM_MODEL=claude-opus-5` | ~$0.025/report | Supported, unused |
+| `offline_drafter` | not selectable | $0 | What a failed provider degrades to ([ADR-0008](adr/0008-hosted-demo-shape.md)) |
+
+Anthropic and OpenAI's own APIs are **not** currently reachable: neither is
+OpenAI-compatible in the shape the `openai_compatible` driver expects, and
+neither driver has been written. Each is roughly twenty lines against the same
+seam. ADR-0007 records the running cost if RMG wanted one (~$0.025/report on
+Claude).
 
 **There is no paid dependency.** Provider selection reasoning — including why
 Groq over Google AI Studio despite AI Studio's higher limits — is in
@@ -268,7 +275,19 @@ Groq over Google AI Studio despite AI Studio's higher limits — is in
 **Endpoint:** `https://api.groq.com/openai/v1` (OpenAI-compatible, so one driver
 covers Groq, OpenRouter, and most others)
 **Auth:** API key, no credit card
-**Limits:** 14,400 requests/day · 30 RPM · **6,000 tokens/minute**
+**Limits (per model, verified 2026-08-04):**
+
+| Model | RPM | Req/day | Tokens/min | Tokens/day |
+|---|---|---|---|---|
+| **`llama-3.1-8b-instant`** — used here | 30 | **14,400** | 6,000 | 500,000 |
+| `llama-3.3-70b-versatile` | 30 | 1,000 | 12,000 | 100,000 |
+| `openai/gpt-oss-120b` | 30 | 1,000 | 8,000 | 200,000 |
+
+Limits are published **per model**, not per provider — a distinction that cost
+this document a correction, since an earlier draft quoted the 8B model's daily
+allowance while implying any model would do. The 8B model is chosen for the
+14,400/day, because a demo link has to still work in three months
+([ADR-0007](adr/0007-open-source-stack.md#which-groq-model-and-why-the-small-one)).
 
 The token limit binds before the request limit. A report is ~1.5K in + 700 out
 ≈ 2.2K tokens, so throughput is roughly **two reports per minute**. Month-end
@@ -281,8 +300,11 @@ Rate limits apply at the **organisation** level, so issuing extra API keys does
 not raise them — worth knowing before trying that as a workaround.
 
 Groq serves open-weight models only (Llama, Qwen, gpt-oss class). Model IDs live
-in config and are verified at build time, because Groq's catalogue rotates and a
-hardcoded model ID is how an integration breaks quietly six months later.
+in configuration, never in application code, because Groq's catalogue rotates and
+a hardcoded model ID is how an integration breaks quietly six months later. A
+retired model ID returns a terminal error the adapter classifies and
+dead-letters, rather than retrying it five times — and `make verify-deploy`
+catches it before a reviewer does.
 
 ### Why open-weight is sufficient
 

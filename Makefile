@@ -1,7 +1,14 @@
 .PHONY: help up dash down logs demo demo-duplicate demo-failure prove-idempotency \
         report report-blocked report-hallucination reports \
-        reset state runs dlq metrics dev dev-mock test clean
+        reset state runs dlq metrics dev dev-mock hosted verify-deploy test clean
 
+# Every target below works against a deployed instance too:
+#
+#   make report MISE_URL=https://mise-xxxx.onrender.com \
+#               MOCK_URL=https://mise-xxxx.onrender.com/mock-api
+#
+# …or just `make hosted` to set both, since the hosted deployment serves the
+# mock vendor APIs from its own /mock-api mount (ADR-0008).
 MISE_URL ?= http://localhost:8080
 MOCK_URL ?= http://localhost:8081
 
@@ -78,6 +85,14 @@ telegram-chat-id:  ## Print the chat ID for TELEGRAM_BOT_TOKEN (message the bot 
 
 reset:  ## Clear mock vendor state and injected failures
 	@curl -s -XPOST $(MOCK_URL)/_mock/reset | python3 -m json.tool
+
+verify-deploy:  ## Check a deployed instance end to end before sending the link
+	@python3 scripts/verify_deployment.py --url $(MISE_URL)
+
+hosted:  ## Print the env for pointing every target at the deployed instance
+	@echo 'export MISE_URL=https://your-service.onrender.com'
+	@echo 'export MOCK_URL=$$MISE_URL/mock-api'
+	@echo '# then: make report | make report-blocked | make verify-deploy'
 
 test:  ## Run the test suite
 	python3 -m pytest -q

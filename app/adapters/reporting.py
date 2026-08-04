@@ -146,6 +146,7 @@ async def store_draft(inputs: dict, ctx) -> Result:
         """
         UPDATE reports
            SET status = ?, prompt_version = ?, driver = ?, model = ?,
+               fallback_reason = ?,
                input_metrics_json = ?, output_text = ?, validation_json = ?,
                run_id = ?, updated_at = ?
          WHERE id = ?
@@ -155,6 +156,9 @@ async def store_draft(inputs: dict, ctx) -> Result:
             inputs.get("prompt_version"),
             inputs.get("driver"),
             inputs.get("model"),
+            # Cleared on a regeneration that succeeds, so a report never keeps
+            # claiming it was drafted offline after the provider came back.
+            inputs.get("fallback_reason") or None,
             json.dumps(metrics),
             inputs["text"],
             json.dumps(result),

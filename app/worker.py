@@ -207,6 +207,8 @@ async def execute(step: dict) -> None:
         step_id=step["id"],
         step_key=step["step_key"],
         payload=payload,
+        attempt=step["attempt"],
+        max_attempts=step["max_attempts"],
     )
 
     attempt_no = step["attempt"]

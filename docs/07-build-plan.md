@@ -90,16 +90,44 @@ make report-hallucination    # the model invents a number → the check catches 
 The second is the better demo, and the third is the one that shows *why* the
 check is arithmetic rather than another model.
 
-## Milestone 6 — Ship (~3h)
+## Milestone 6 — Ship (~3h) — **built**
 
 - README with a 60-second quickstart.
 - Deploy to a **Render free web service** with `MOCK_MODE=true` and the `llm`
   adapter on **Groq's free tier**; seed demo data on boot (no persistent disk).
-- Cached fallback report so the demo degrades honestly if a free tier throttles.
+- Fallback drafting so the demo degrades honestly if a free tier throttles.
 - Re-verify every free tier in [ADR-0007](adr/0007-open-source-stack.md) before
   sending the link — the table has a shelf life.
 - Short screen recording, in case the reviewer doesn't run it.
 - ADRs finalised.
+
+Three departures from the plan above, all recorded in
+[ADR-0008](adr/0008-hosted-demo-shape.md):
+
+**One container, not two.** A free web service is a single container, so the
+mock vendor server is mounted inside the app process at `/mock-api` and the
+adapters reach it over loopback. Two free services would sleep independently,
+and the first request after an idle period would wake the app into vendor calls
+against a container that had not booted yet.
+
+**The fallback is not a cached report.** A stored example shown under a
+different client's name is a fabricated client report — the one outcome this
+project exists to prevent. Instead the same offline drafter that backs the
+local demo writes from *this* request's metrics, is labelled `offline_drafter`
+on the review page, alerts, and passes the same validation.
+
+**Re-verifying the free tiers found a real error.** Groq publishes limits per
+*model*, not per provider: `llama-3.3-70b-versatile` allows 1,000 requests/day
+where `llama-3.1-8b-instant` allows 14,400. The ADR had quoted the 8B numbers
+while implying any model. The hosted demo now runs the 8B model deliberately,
+for durability — which is only defensible because the guardrail is arithmetic
+rather than model judgement, and that was already the argument.
+
+**Demoable:**
+
+```bash
+make verify-deploy MISE_URL=https://<the-link>   # 18 checks against the live instance
+```
 
 ## If time runs short
 
@@ -131,8 +159,19 @@ project was specifically designed not to be.
       orchestrator with no branching in the engine. (`employee_onboarding.yaml`
       would be a third; it is deferred, not blocked.)
 - [x] A report generates; a report with missing metrics refuses to, and says which.
-- [ ] Real credentials in `.env` switch adapters to live APIs without code changes.
-- [ ] **Total spend to build, run, and host: $0.** No credit card entered anywhere.
-- [ ] Every design doc matches what was actually built. Where it doesn't, the doc
+- [x] Real credentials in `.env` switch adapters to live APIs without code
+      changes. Verified for real on the `llm` adapter: pointed at
+      `api.groq.com` with a deliberately invalid key, it produced a genuine 401
+      from Groq, classified it as `auth`, recorded the exchange in the attempt
+      inspector, and degraded to a labelled offline draft — no code change, one
+      environment variable. The provisioning adapters are verified against the
+      mock's byte-identical request shapes rather than live accounts, which is
+      the limit of what can be claimed without an agency's credentials.
+- [x] **Total spend to build, run, and host: $0.** No credit card entered
+      anywhere. Free tiers re-verified 2026-08-04 against the providers' own
+      published tables; two numbers had moved and the ADR records both.
+- [x] Every design doc matches what was actually built. Where it doesn't, the doc
       is updated — a design document that quietly diverges from the system is
-      worse than none.
+      worse than none. Two corrections were made rather than papered over: the
+      Anthropic driver ADR-0007 claimed existed was never written, and the
+      cached-example fallback it specified was replaced with something honest.

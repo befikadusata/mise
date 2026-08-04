@@ -14,6 +14,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Where the mock vendor server is mounted when it rides inside this process
+# instead of running as its own container. See `mock_embedded` below.
+MOCK_MOUNT = "/mock-api"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -42,6 +46,16 @@ class Settings(BaseSettings):
     # needed to run against live APIs.
     mock_mode: bool = True
     mock_base_url: str = "http://mock:8081"
+
+    # A free Render web service is *one* container, so the hosted demo mounts
+    # the mock vendor server inside this process at MOCK_MOUNT and points the
+    # adapters at loopback. The adapters do not learn about this: it is the same
+    # base-URL substitution MOCK_MODE already is (ADR-0008). Locally the two
+    # stay separate containers, which is the more honest shape and costs
+    # nothing to keep.
+    mock_embedded: bool = False
+    # Render supplies PORT; loopback has to agree with whatever it says.
+    port: int = 8080
 
     monday_base_url: str = "https://api.monday.com/v2"
     monday_token: str = ""
@@ -97,6 +111,14 @@ class Settings(BaseSettings):
     # through a batch is not.
     llm_tokens_per_minute: int = 6000
 
+    # When the hosted provider cannot serve, draft offline rather than show a
+    # reviewer nothing — labelled as such, alerted on, and still validated
+    # (app/drafting.py). Falling back only happens once the vendor has either
+    # exhausted the step's attempts or told us to come back later than this,
+    # because a four-second wait for the real model beats a template.
+    llm_fallback_enabled: bool = True
+    llm_fallback_after_seconds: float = 30.0
+
     # --- demo data --------------------------------------------------------
     # Seeded at boot when `client_metrics` is empty, so a clean clone and the
     # hosted demo (no persistent disk) both have something to report on.
@@ -114,8 +136,31 @@ class Settings(BaseSettings):
     notify_cooldown_seconds: int = 900
     # Used to build the deep link in an alert back to the failing run.
     public_base_url: str = "http://localhost:8080"
+    # Render sets this itself, and it is authoritative when present — the
+    # alternative is pasting the deployment's own hostname into its own config
+    # and finding out it was wrong from a dead link inside an alert.
+    render_external_url: str = ""
 
     # --- resolved endpoints ----------------------------------------------
+    @property
+    def base_url(self) -> str:
+        """Where this deployment answers, from the outside."""
+        return (self.render_external_url or self.public_base_url).rstrip("/")
+
+    @property
+    def mock_root(self) -> str:
+        """Where the mock vendor APIs answer — a sibling container, or ourselves.
+
+        Calling our own process over loopback rather than short-circuiting to
+        the ASGI app in memory is deliberate: the request is still serialised,
+        sent, parsed, and classified by exactly the code the live path uses. An
+        in-memory shortcut would make the hosted demo prove less than the local
+        one, which is backwards.
+        """
+        if self.mock_embedded:
+            return f"http://127.0.0.1:{self.port}{MOCK_MOUNT}"
+        return self.mock_base_url
+
     def endpoint(self, adapter: str) -> str:
         """Base URL for an adapter, honouring MOCK_MODE.
 
@@ -127,10 +172,10 @@ class Settings(BaseSettings):
             # mocks may still want a real local model, and tying the two
             # together would make that a code change.
             if self.llm_driver == "mock":
-                return f"{self.mock_base_url}/llm/v1"
+                return f"{self.mock_root}/llm/v1"
             return self.llm_base_url
         if self.mock_mode:
-            return f"{self.mock_base_url}/{adapter}"
+            return f"{self.mock_root}/{adapter}"
         return {
             "monday": self.monday_base_url,
             "slack": self.slack_base_url,

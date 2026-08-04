@@ -131,6 +131,7 @@ footer {
   box-shadow: var(--shadow);
 }
 .panel-danger { border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.panel-warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .panel h2 {
   margin: 0 0 4px; font-size: 15px; text-transform: uppercase;
   letter-spacing: .06em; color: var(--muted);

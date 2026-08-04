@@ -145,8 +145,12 @@ CREATE TABLE IF NOT EXISTS reports (
     status              TEXT NOT NULL DEFAULT 'draft',
     run_id              TEXT,                 -- the run that generated it
     prompt_version      TEXT,
-    driver              TEXT,
+    driver              TEXT,                 -- mock | ollama | openai_compatible | offline_drafter
     model               TEXT,
+    -- Set only when `driver` is offline_drafter: why the real one didn't run.
+    -- Stored rather than logged, because the reviewer reading the draft is the
+    -- person who needs to know it wasn't written by a model.
+    fallback_reason     TEXT,
     input_metrics_json  TEXT,
     output_text         TEXT,
     edited_text         TEXT,

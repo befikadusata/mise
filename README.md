@@ -36,19 +36,19 @@ Those facts shaped more of this design than the happy path did.
 
 ## Status
 
-**Design complete. Milestones 1–3 and 5 of 6 built and running.** The design docs
-were written first on purpose — the role explicitly weights "excellent
-documentation" and "ability to simplify complex processes," and the build plan is
-the artifact that proves the thinking happened before the typing.
+**Milestones 1–3, 5 and 6 of 6 built and running.** The design docs were written
+first on purpose — the role explicitly weights "excellent documentation" and
+"ability to simplify complex processes," and the build plan is the artifact that
+proves the thinking happened before the typing.
 
 | Milestone | State |
 |---|---|
 | 1 — Skeleton: intake → durable run → worker → adapters → mock vendors | **Done.** A signed webhook settles 18 materialised steps in ~1s |
 | 2 — Reliability: ledger, search-before-create, backoff, DLQ, alerts | **Done.** `make prove-idempotency` passes 14 checks |
-| 3 — Dashboard: run timeline, attempt inspector, retry/replay, client tracker | **Done.** Three pages, no build step |
+| 3 — Dashboard: run timeline, attempt inspector, retry/replay, client tracker | **Done.** Five pages, no build step |
 | 5 — AI report generator: locked prompt, refusal gate, validation, review UI | **Done.** A second workflow on the same engine |
+| 6 — Ship: one-container hosted demo, honest degradation, verifier | **Done.** `make verify-deploy` checks 18 claims against the live link |
 | 4 — Employee onboarding + document collection | Deferred — [why](docs/07-build-plan.md#if-time-runs-short) |
-| 6 — Ship: hosted demo | Next |
 
 What runs today: HMAC-verified intake with run-level dedupe, workflow YAML
 compiled to a validated step DAG, a concurrent polling worker, live adapters for
@@ -58,7 +58,40 @@ with search-before-create, classification-driven retry with jittered backoff, a
 dead-letter queue with alerting and one-call replay, rate-budget accounting
 against Monday's published limits and the LLM's token window, an operator
 dashboard with a per-attempt request/response inspector, a client-facing progress
-tracker, an AI report generator that refuses to invent numbers, and 139 tests.
+tracker, an AI report generator that refuses to invent numbers and degrades
+visibly when its provider is out, and 152 tests.
+
+## The live demo
+
+> **Deploy it yourself in two minutes:** Render → New → Blueprint → point at this
+> repo. [`render.yaml`](render.yaml) describes the whole thing, the free plan
+> needs no credit card, and every value has a working default — an `LLM_API_KEY`
+> is optional, not required.
+
+Two things worth knowing before clicking a hosted link, because both look like
+bugs and neither is:
+
+- **The first request takes 30–60 seconds.** A free Render instance sleeps after
+  fifteen minutes idle. Subsequent pages are immediate.
+- **Data resets.** Free instances have no persistent disk, so the database is
+  rebuilt on every wake — three demo clients' metrics for *last month*, computed
+  from today rather than frozen in the repo. Anything you generate is real while
+  you're there and gone by tomorrow.
+
+Every command in this README works against the deployment, because the mock
+vendor APIs are served from its own `/mock-api` mount rather than a second
+container ([ADR-0008](docs/adr/0008-hosted-demo-shape.md)):
+
+```bash
+export MISE_URL=https://<the-link>
+export MOCK_URL=$MISE_URL/mock-api
+
+make verify-deploy      # 18 checks against the live instance
+make report-blocked     # yes, the refusal demo runs against the hosted link too
+```
+
+There is a [six-minute walkthrough script](docs/08-demo-script.md) if you would
+rather read the tour than take it.
 
 | Document | What it covers |
 |---|---|
@@ -69,7 +102,8 @@ tracker, an AI report generator that refuses to invent numbers, and 139 tests.
 | [05 — Reliability](docs/05-reliability.md) | Idempotency, retry policy, DLQ, monitoring, replay |
 | [06 — AI features](docs/06-ai-features.md) | The report generator and intake normaliser, with guardrails |
 | [07 — Build plan](docs/07-build-plan.md) | Milestones, scope cuts, and what "done" means |
-| [ADRs](docs/adr/) | The seven decisions worth writing down, downsides included |
+| [08 — Demo script](docs/08-demo-script.md) | A six-minute walkthrough, failure path first |
+| [ADRs](docs/adr/) | The eight decisions worth writing down, downsides included |
 
 ## Running it
 
@@ -197,13 +231,23 @@ thirty seconds, and a fabricated metric is caught mechanically either way. A
 flagged draft is stored, not discarded — a silent regeneration loop would hide
 precisely the failure this exists to surface.
 
-Three drivers, `$0` on all three: the **bundled mock model** by default (no
+Three drivers, `$0` on all three: the **bundled offline drafter** by default (no
 account, no key, no download), a real local model via `--profile llm` with
-Ollama, or **Groq's free tier** for the hosted demo. The mock and Groq speak the
-same protocol, so the demo runs the hosted code path. To be exact about what the
-mock is: it is a template filler that reads the metric block out of the prompt
-and writes those numbers back — it exists so the pipeline is runnable offline and
-so the guardrail can be triggered on cue, not to stand in for a language model.
+Ollama, or **Groq's free tier** for the hosted demo. The offline drafter and Groq
+speak the same protocol, so the demo runs the hosted code path. To be exact about
+what the drafter is: a template filler that reads the metric block out of the
+prompt and writes those numbers back — it exists so the pipeline is runnable
+offline and so the guardrail can be triggered on cue, not to stand in for a
+language model.
+
+**And when the free tier runs out, it says so.** A quota that is exhausted, a key
+that expired, or a rate limit with a long window all produce a report drafted by
+that same offline drafter — labelled `offline_drafter` on the review page, with
+an operator alert, and passing the same numeric containment check. It writes from
+*this* client's metrics rather than replaying a saved example, which is the
+difference between degrading and lying. The hosted demo therefore cannot be
+broken by a quota; at worst the prose gets flatter and the page tells you why
+([ADR-0008](docs/adr/0008-hosted-demo-shape.md)).
 
 Every provisioning adapter points at a bundled mock API server that speaks the
 real request/response shapes — including Monday returning errors as HTTP 200.
@@ -232,21 +276,30 @@ LLM_DRIVER=ollama docker compose up -d app
 | Dashboard | Jinja templates + one stylesheet — no framework, no build step | — |
 | **Alerting** | **Telegram Bot API** | Free, unlimited |
 | Provisioning | Slack · Monday.com · Google Drive | Free tiers |
-| **LLM** | **Bundled mock model** by default · **Ollama** locally · **Groq free tier** hosted | **$0**, no card |
+| **LLM** | **Bundled offline drafter** by default · **Ollama** locally · **Groq free tier** hosted | **$0**, no card |
 | Hosting | Render free web service | Free, no card |
 
 **There is no paid dependency anywhere in this project.** `docker compose up`
 runs the complete system — including the AI report generator — with no account,
-no API key, and no network access. The hosted demo uses Groq's free tier
-(14,400 req/day, no credit card). See
-[ADR-0007](docs/adr/0007-open-source-stack.md) for the full licence audit and the
-provider evaluation.
+no API key, and no network access. The hosted demo uses Groq's free tier on
+`llama-3.1-8b-instant`: 14,400 requests a day, no credit card. Every free tier in
+[ADR-0007](docs/adr/0007-open-source-stack.md) was re-verified against the
+providers' own tables on **2026-08-04**, and the ADR carries that date — a
+free-tier table without one is a table nobody can trust.
 
-The `llm` adapter is provider-agnostic by design: the bundled mock, Ollama, any
-OpenAI-compatible endpoint, or Claude, selected by one environment variable. If
-RMG standardises on a specific provider, that's a config change, not a code
-change — and because the safety check is arithmetic rather than a model, swapping
-the model does not weaken it.
+Picking the *smallest* model for a writing feature is the kind of decision that
+needs a reason. It has one: Groq publishes limits per model, and the 8B model's
+14,400 requests a day against the 70B model's 1,000 is the difference between a
+link that works in three months and one that doesn't. That trade is only
+available because the safety check is arithmetic rather than model judgement — a
+clumsy sentence is a thirty-second edit, and a fabricated metric is caught either
+way.
+
+The `llm` adapter is provider-agnostic by design: the offline drafter, Ollama, or
+any OpenAI-compatible endpoint, selected by one environment variable. Claude and
+OpenAI's own APIs would each need a driver module — about twenty lines against
+the existing seam, not an architectural change — and ADR-0007 records what that
+would cost to run.
 
 ### Telegram for alerts, Slack for provisioning
 

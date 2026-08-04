@@ -81,8 +81,10 @@ error classification, and token accounting that the hosted deployment runs.
 
 Be precise about what the mock model is: **a template filler, not a language
 model.** It reads the metric block out of the prompt and writes those exact
-numbers back in sentences. It is there so the pipeline is runnable end to end on
-a clean clone, and so the guardrail can be demonstrated on cue:
+numbers back in sentences. Its prose lives in `app/drafting.py` rather than in
+the mock server, because it is also what the hosted deployment falls back to —
+see below. It is there so the pipeline is runnable end to end on a clean clone,
+and so the guardrail can be demonstrated on cue:
 
 ```bash
 make report-hallucination   # the model invents a figure; the check catches it
@@ -93,6 +95,28 @@ industry average, this puts you roughly 18% ahead of similar restaurants"* — a
 invented number and an unsourceable comparison, the two things a real model
 actually gets wrong in client-facing copy. Both are caught. The check does not
 know or care which driver produced the text, which is the entire point.
+
+### The fourth driver nobody selects
+
+A free tier eventually refuses — quota exhausted, key expired, rate-limited at
+the moment somebody clicks. When that happens the report is drafted by the same
+offline drafter, recorded as `driver = offline_drafter`, and the review page
+carries a banner saying so in plain language. An operator alert fires too,
+because the step *succeeds*: a key that expired six weeks ago would otherwise
+hide behind a stream of perfectly acceptable drafts, and the first symptom
+anyone noticed would be that the writing got worse.
+
+It degrades rather than lying because the drafter writes from **this request's**
+metrics — not a saved example — and its output goes through the same numeric
+containment check as a model's, with a test asserting it passes. The guarantee a
+client cares about is unchanged. Only the prose gets worse, and the page says
+which one you are reading.
+
+`auth` degrades immediately, `retryable` only on the final attempt, a short
+`rate_limited` window is waited out rather than degraded, and `terminal` never
+degrades at all — the reasoning for each is in
+[ADR-0008](adr/0008-hosted-demo-shape.md), and the decision table is unit-tested
+in `tests/test_hosting.py`.
 
 ### Why an open-weight model is enough
 

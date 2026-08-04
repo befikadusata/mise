@@ -12,6 +12,7 @@ chosen differently, and where the reasoning matters more than the outcome.
 | [0005](0005-human-review-gate.md) | AI client-facing copy passes a human first | 5 min/client/month, in exchange for no fabricated metric ever reaching a client |
 | [0006](0006-defer-live-metric-apis.md) | v1 metrics come from a validated store, not live APIs | A manual entry step, in exchange for not blocking on Google's approval queue |
 | [0007](0007-open-source-stack.md) | Zero-cost stack — no paid dependency; Groq/Ollama for LLM, Telegram alerts + Slack provisioning | Free-tier shelf life, queued rather than parallel report generation, and slightly more editing of open-weight prose — in exchange for a project that costs nothing to build, run, or host |
+| [0008](0008-hosted-demo-shape.md) | Hosted demo is one container, and degrades to an offline drafter in the open | A publicly reachable failure-injection endpoint and flat fallback prose, in exchange for a link that cannot be broken by a quota and still runs every demo |
 
 ## Format
 

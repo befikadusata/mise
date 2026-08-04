@@ -22,6 +22,17 @@ class StepContext:
     step_id: str
     step_key: str
     payload: dict
+    # Which attempt this is, zero-based, and how many the workflow allows.
+    # Almost every adapter ignores both — retrying is the worker's job, not
+    # theirs. The `llm` adapter is the exception: "this is the last attempt and
+    # the provider still isn't answering" is the moment it degrades to an
+    # offline draft rather than dead-lettering a report nobody gets to read.
+    attempt: int = 0
+    max_attempts: int = 1
+
+    @property
+    def final_attempt(self) -> bool:
+        return self.attempt + 1 >= self.max_attempts
 
 
 Action = Callable[[dict, StepContext], Awaitable[Result]]

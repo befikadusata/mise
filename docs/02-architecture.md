@@ -321,17 +321,43 @@ because it pulls ~2.5 GB on first run, and a reviewer who wants to watch an
 onboarding run should not wait for a model download to do it.
 
 **Hosted demo:** the same image on a **Render free web service** (no credit card;
-Fly.io and Koyeb no longer offer free tiers to new signups). `MOCK_MODE=true`, so
-the public demo never touches live agency credentials, and the `llm` adapter
-points at **Groq's free tier** — a 512 MB instance cannot host a local model, and
-Groq's 14,400 requests/day means the demo still works months after it ships. No
-credit card, no paid dependency ([ADR-0007](adr/0007-open-source-stack.md)).
+Fly.io and Koyeb no longer offer free tiers to new signups), described by
+`render.yaml` in the repository root. `MOCK_MODE=true`, so the public demo never
+touches live agency credentials, and the `llm` adapter points at **Groq's free
+tier** — a 512 MB instance cannot host a local model, and the 8B model's 14,400
+requests/day means the demo still works months after it ships. No credit card,
+no paid dependency ([ADR-0007](adr/0007-open-source-stack.md)).
+
+A free web service is **one container**, so there is nowhere to put the second
+one. The mock vendor server is mounted inside the app process at `/mock-api`
+(`MOCK_EMBEDDED=true`) and the adapters call it over loopback — still real HTTP,
+still the production code path, just a different base URL. Two free services
+would sleep independently, and the first request after an idle period would wake
+the app into vendor calls against a container that has not booted
+([ADR-0008](adr/0008-hosted-demo-shape.md)).
+
+```
+        local                              hosted (Render free)
+ ┌──────────────┐  HTTP  ┌────────┐   ┌──────────────────────────┐
+ │ app  :8080   │───────▶│ mock   │   │ app  :$PORT              │
+ │ + worker     │        │ :8081  │   │ + worker                 │
+ └──────┬───────┘        └────────┘   │   │ HTTP via 127.0.0.1    │
+        │                             │   └──▶ /mock-api  (mount) │
+   mise-data volume                   └──────────────────────────┘
+                                          ephemeral disk, reseeded
+```
 
 Render free instances have **no persistent disk**, so SQLite is ephemeral there
-and demo data is reseeded on boot. That is stated rather than engineered around —
-a demo has no state worth surviving a restart. Real durability means Render's
-free Postgres tier, which the repository layer already accommodates
+and demo data is reseeded on boot for *last month*, computed from today rather
+than frozen in the repo. That is stated rather than engineered around — a demo
+has no state worth surviving a restart. Real durability means Render's free
+Postgres tier, which the repository layer already accommodates
 ([ADR-0003](adr/0003-sqlite-and-polling-worker.md)).
+
+They also **spin down after 15 minutes idle**, so the first request pays a
+30–60s cold start. `scripts/verify_deployment.py` times it and prints it, along
+with every other claim the README makes about the hosted instance — running that
+against the URL is the last step before the link goes anywhere.
 
 Configuration is entirely environment variables — see
 [ADR-0002](adr/0002-adapter-seam.md) for why the mock/real switch lives at the

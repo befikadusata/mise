@@ -51,7 +51,7 @@ def _suppressed(key: str) -> bool:
 def _compose(
     *, subject: str, run_id: str, step_key: str, error_class: str, message: str
 ) -> str:
-    url = f"{get_settings().public_base_url.rstrip('/')}/api/runs/{run_id}"
+    url = f"{get_settings().base_url}/api/runs/{run_id}"
     urgency = "AUTH FAILURE" if error_class == "auth" else "Step failed"
     return "\n".join(
         [
@@ -95,6 +95,36 @@ async def alert(
     )
 
 
+async def degraded(*, client_name: str, reason: str) -> str:
+    """A step succeeded, but not the way it was supposed to.
+
+    The `llm` fallback produces a usable report, so nothing dead-letters and
+    nothing turns red — which is exactly why this exists. A provider whose key
+    has expired would otherwise be invisible behind a stream of perfectly
+    acceptable offline drafts, and the first person to notice would be whoever
+    wondered why the writing got worse.
+
+    Deduplicated on the reason rather than on the run: one broken provider is
+    one problem, however many reports run into it.
+    """
+    if _suppressed(f"degraded:{reason[:80]}"):
+        return "suppressed"
+
+    return await _deliver(
+        "\n".join(
+            [
+                "Mise — DEGRADED, drafted offline",
+                f"Client: {client_name or '(unknown)'}",
+                f"Reason: {reason[:300]}",
+                "",
+                "The report was written by the offline drafter and is labelled as",
+                "such on its review page. Numbers are still validated; the prose is",
+                "a template. Fix the provider and regenerate.",
+            ]
+        )
+    )
+
+
 async def review_ready(
     *,
     report_id: str,
@@ -109,7 +139,7 @@ async def review_ready(
     schedule, and each one is a distinct thing to look at. The cooldown exists
     for incidents, where the same failure repeats — that is not this.
     """
-    url = f"{get_settings().public_base_url.rstrip('/')}/reports/{report_id}"
+    url = f"{get_settings().base_url}/reports/{report_id}"
     headline = "Report ready for review" if status == "needs_review" else "Report FLAGGED"
     lines = [
         f"Mise — {headline}",

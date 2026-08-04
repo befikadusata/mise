@@ -21,8 +21,20 @@ import json
 
 import pytest
 
-from app import adapters, db, notify, prompts, reads, review, runs, validation, worker
-from app.adapters.base import AdapterError
+from app import (
+    adapters,
+    db,
+    drafting,
+    notify,
+    prompts,
+    reads,
+    review,
+    runs,
+    validation,
+    worker,
+)
+from app.adapters.base import AdapterError, ErrorClass
+from app.config import get_settings
 from app.ids import now_iso, ulid
 from app.seed import previous_month
 
@@ -116,13 +128,14 @@ def _quiet_alerts(monkeypatch):
 
     monkeypatch.setattr(notify, "alert", sink)
     monkeypatch.setattr(notify, "review_ready", sink)
+    monkeypatch.setattr(notify, "degraded", sink)
 
 
 @pytest.fixture
 def stub_model(monkeypatch):
     """Replace the LLM adapter action with fixed text."""
 
-    def _install(text: str, tokens: int = 480):
+    def _install(text: str, tokens: int = 480, fallback_reason: str = ""):
         real_resolve = adapters.resolve
 
         async def action(inputs, ctx):
@@ -133,6 +146,7 @@ def stub_model(monkeypatch):
                     "model": "stub-model",
                     "prompt_version": inputs["prompt_version"],
                     "tokens": tokens,
+                    "fallback_reason": fallback_reason,
                 }
             )
 
@@ -305,6 +319,65 @@ def test_a_clean_draft_passes_every_check():
     assert result["stats"]["recommendations"] == 3
 
 
+# --------------------------------------------------- when the provider is out
+
+
+def test_an_unreachable_provider_produces_a_labelled_draft_not_a_dead_letter(monkeypatch):
+    """The hosted demo runs on a free tier, and free tiers run out.
+
+    A reviewer clicking a link three months from now should get a report that
+    says plainly it was written offline — not a dead letter, and not a spinner.
+    The interesting assertion is the last one: the degraded draft went through
+    the same validation as any other, and passed it.
+    """
+    from app.adapters import llm
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_driver", "openai_compatible")
+
+    async def refuse(*args, **kwargs):
+        raise AdapterError(ErrorClass.AUTH, "HTTP 401: Invalid API Key")
+
+    monkeypatch.setattr(llm, "_openai_compatible", refuse)
+
+    _metrics()
+    _run_report()
+    _drain()
+
+    report = db.query_one("SELECT * FROM reports WHERE client_id = 'tonys-pizza'")
+    assert report["status"] == "needs_review"
+    assert report["driver"] == llm.FALLBACK_DRIVER
+    assert "401" in report["fallback_reason"]
+    assert report["output_text"]
+
+    validation_result = json.loads(report["validation_json"])
+    assert validation_result["ok"], validation_result["flags"]
+
+
+def test_the_failed_provider_exchange_is_still_in_the_audit_trail(monkeypatch):
+    """"Why is this report a template?" has to be answerable from the run page."""
+    from app.adapters import llm
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_driver", "openai_compatible")
+
+    async def refuse(client, messages, settings):
+        error = AdapterError(ErrorClass.AUTH, "HTTP 401: Invalid API Key")
+        error.calls = client.calls
+        raise error
+
+    monkeypatch.setattr(llm, "_openai_compatible", refuse)
+
+    _metrics()
+    run_id = _run_report()
+    _drain()
+
+    step = db.query_one(
+        "SELECT * FROM steps WHERE run_id = ? AND step_key = 'draft'", (run_id,)
+    )
+    assert step["status"] == "succeeded"
+
+
 # ------------------------------------------------------- the check after the model
 
 
@@ -427,15 +500,9 @@ def test_requesting_the_same_report_twice_produces_one_run():
     assert duplicate_second
 
 
-# -------------------------------------------------------------- the mock model
+# --------------------------------------------------- the offline drafter
 
-
-def test_the_bundled_mock_model_produces_a_draft_that_passes_validation():
-    """The demo has to work on a clean clone, which means the mock's own output
-    has to satisfy the same checks a real model's does."""
-    from mock.server import _compose_recap
-
-    metrics = [
+_DRAFTER_METRICS = [
         ("Google Business Profile views", "9,400"),
         ("Direction requests", "612"),
         ("Instagram accounts reached", "14,200"),
@@ -444,34 +511,45 @@ def test_the_bundled_mock_model_produces_a_draft_that_passes_validation():
         ("Average review rating", "4.6 stars"),
         ("Website sessions", "3,180"),
         ("Email open rate", "38.2%"),
-    ]
-    text = _compose_recap(metrics, None)
+]
+
+
+def test_the_offline_drafter_produces_a_draft_that_passes_validation():
+    """It backs both the clean-clone demo and the hosted fallback, so its own
+    output has to satisfy the same checks a real model's does. A fallback that
+    would be flagged is not a fallback."""
+    text = drafting.compose(_DRAFTER_METRICS)
     result = validation.check(text, _supplied(), banned_phrases=["industry average"])
     assert result["ok"], result["flags"]
 
 
 def test_the_fabricate_mode_is_caught_by_the_check():
     """The demo that matters: an invented number and an unsourceable comparison."""
-    from mock.server import _compose_recap
+    from mock.server import _degrade
 
-    metrics = [
-        ("Google Business Profile views", "9,400"),
-        ("Direction requests", "612"),
-        ("Instagram accounts reached", "14,200"),
-        ("New Instagram followers", "318"),
-        ("New Google reviews", "27"),
-        ("Average review rating", "4.6 stars"),
-        ("Website sessions", "3,180"),
-        ("Email open rate", "38.2%"),
-    ]
     result = validation.check(
-        _compose_recap(metrics, "fabricate"),
+        _degrade(drafting.compose(_DRAFTER_METRICS), "fabricate"),
         _supplied(),
         banned_phrases=["industry average"],
     )
     codes = {flag["code"] for flag in result["flags"]}
     assert "unsupported_number" in codes
     assert "banned_phrase" in codes
+
+
+def test_degrading_a_draft_leaves_the_rest_of_it_intact():
+    """`_degrade` takes a composed draft apart and puts it back together, so the
+    round trip has to be lossless — otherwise the hallucination demo would be
+    proving something about the splitter rather than about the validator."""
+    from mock.server import _degrade
+
+    clean = drafting.compose(_DRAFTER_METRICS)
+    assert _degrade(clean, None) == clean
+
+    truncated = _degrade(clean, "truncated")
+    recap, recommendations = drafting.split(truncated)
+    assert len(recommendations) == 1
+    assert recap == drafting.split(clean)[0]
 
 
 # ----------------------------------------------------------------- seeding

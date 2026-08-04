@@ -1,0 +1,85 @@
+# Render blueprint for the hosted demo — free plan, no credit card.
+#
+#   New > Blueprint > point at this repo > Apply.
+#
+# One web service, not two. A free Render service is a single container, so the
+# mock vendor APIs ride inside this process at /mock-api (MOCK_EMBEDDED=true)
+# rather than becoming a second service that sleeps on its own schedule and has
+# to be woken separately. The adapters are unaware: it is the same base-URL
+# substitution MOCK_MODE already is (docs/adr/0008-hosted-demo-shape.md).
+#
+# Two properties of the free plan that the demo is built around rather than
+# fighting:
+#
+#   * No persistent disk. SQLite is wiped on every deploy and every wake, so
+#     demo metrics are seeded at boot (SEED_DEMO_DATA) and the reports page is
+#     never empty for a first-time visitor.
+#   * Spins down after 15 minutes idle; the next request takes 30–60s. The
+#     README says so next to the link, because an unexplained minute of nothing
+#     reads as "broken" rather than "asleep".
+
+services:
+  - name: mise
+    type: web
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    # Render only checks this during a deploy, which is exactly when a
+    # workflow YAML that no longer parses should stop the rollout: the app
+    # loads every workflow at boot and refuses to start on a bad one.
+    healthCheckPath: /health
+    autoDeploy: true
+
+    envVars:
+      # --- shape -------------------------------------------------------
+      - key: MOCK_MODE
+        value: "true"
+      - key: MOCK_EMBEDDED
+        value: "true"
+      - key: DATABASE_PATH
+        value: /srv/data/mise.db
+      - key: SEED_DEMO_DATA
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO
+
+      # Deliberately public, and deliberately not a credential. It signs
+      # webhooks into a demo whose vendors are all mocked, and publishing it is
+      # what lets a reviewer run `make demo MISE_URL=…` against the hosted
+      # instance without being issued anything. Signature verification stays
+      # *on* — the point is to demonstrate it, and a check nobody can exercise
+      # demonstrates nothing.
+      - key: WEBHOOK_SECRET
+        value: mise-public-demo-secret
+
+      # PUBLIC_BASE_URL is not set: Render provides RENDER_EXTERNAL_URL and the
+      # app prefers it, so alert deep-links are correct without anyone pasting
+      # the deployment's own hostname into its own config.
+
+      # --- the model ---------------------------------------------------
+      # Groq's free tier. `llama-3.1-8b-instant` is chosen for *durability*,
+      # not quality: it carries 14,400 requests/day against the 70B model's
+      # 1,000, and the guardrail that matters is arithmetic rather than model
+      # judgement (docs/adr/0007-open-source-stack.md).
+      - key: LLM_DRIVER
+        value: openai_compatible
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_MODEL
+        value: llama-3.1-8b-instant
+      - key: LLM_TOKENS_PER_MINUTE
+        value: "6000"
+      # Set once in the Render dashboard. With no key at all the service still
+      # boots and still produces reports — every draft is just labelled as
+      # written by the offline drafter, which is the honest outcome.
+      - key: LLM_API_KEY
+        sync: false
+
+      # --- alerting ----------------------------------------------------
+      # Optional. Unset, alerts go to the log and the dead-letter rows are
+      # unaffected — the durable record was never the notification.
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

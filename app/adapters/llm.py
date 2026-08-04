@@ -20,9 +20,19 @@ point of pressing replay — unlike re-provisioning a client board.
 
 from __future__ import annotations
 
-from .. import budget, prompts
+import logging
+
+from .. import budget, drafting, notify, prompts
 from ..config import get_settings
 from .base import AdapterError, ErrorClass, Result, VendorClient
+
+log = logging.getLogger("mise.llm")
+
+# Not a driver anyone selects — the name that ends up on a report when the
+# selected one could not serve it. It is visible on the review page for the
+# same reason it is stored: a reader has to be able to tell which reports came
+# from a model and which came from a template.
+FALLBACK_DRIVER = "offline_drafter"
 
 
 def _classify_body(status: int, body) -> None:
@@ -56,21 +66,27 @@ async def generate(inputs: dict, ctx) -> Result:
     driver = settings.llm_driver
 
     if driver == "ollama":
-        text, tokens = await _ollama(client, messages, settings)
+        call = _ollama(client, messages, settings)
     elif driver in ("mock", "openai_compatible"):
-        text, tokens = await _openai_compatible(client, messages, settings)
+        call = _openai_compatible(client, messages, settings)
     else:
         raise AdapterError(
             ErrorClass.TERMINAL,
             f"unknown LLM driver '{driver}' (have: mock, ollama, openai_compatible)",
         )
 
-    if not text.strip():
-        # Retryable rather than terminal: an empty completion is a bad roll of
-        # the dice, not a bad request.
-        error = AdapterError(ErrorClass.RETRYABLE, "model returned an empty response")
-        error.calls = client.calls
-        raise error
+    try:
+        text, tokens = await call
+        if not text.strip():
+            # Retryable rather than terminal: an empty completion is a bad roll
+            # of the dice, not a bad request.
+            raise AdapterError(ErrorClass.RETRYABLE, "model returned an empty response")
+    except AdapterError as exc:
+        exc.calls = exc.calls or client.calls
+        reason = _fallback_reason(exc, driver, ctx, settings)
+        if reason is None:
+            raise
+        return await _fall_back(inputs, prompt, metrics, reason, client)
 
     # Counted after the fact because the token cost is only known from the
     # response. The *reservation* happens before the call, in budget.py, off the
@@ -85,7 +101,87 @@ async def generate(inputs: dict, ctx) -> Result:
             "model": settings.llm_model,
             "prompt_version": prompt.version,
             "tokens": tokens,
+            # Always present, empty on the good path: the review gate stores it
+            # unconditionally, and a key that only sometimes exists is a
+            # template expression that only sometimes renders.
+            "fallback_reason": "",
         },
+        calls=client.calls,
+    )
+
+
+# ------------------------------------------------------------------ fallback
+
+
+def _fallback_reason(exc: AdapterError, driver: str, ctx, settings) -> str | None:
+    """Why this failure should degrade to an offline draft — or None to raise.
+
+    The bar is "the provider cannot serve us", not "something went wrong". A
+    malformed request or an unpulled model is a bug to fix, and papering over it
+    with a template would delete the signal that says so.
+    """
+    if not settings.llm_fallback_enabled or driver == "mock":
+        # Falling back *from* the offline drafter to the offline drafter would
+        # turn the local failure demos into successes.
+        return None
+    if exc.error_class not in (ErrorClass.RATE_LIMITED, ErrorClass.RETRYABLE, ErrorClass.AUTH):
+        return None
+
+    # Each class reaches the fallback at a different moment, because each one
+    # spends attempts differently. Getting this wrong in either direction is a
+    # real cost: too eager throws away a working model, too late leaves someone
+    # looking at a dead letter.
+
+    if exc.error_class == ErrorClass.AUTH:
+        # A rejected key is never retried — it is terminal by classification —
+        # so there is no later attempt to wait for. It is also the failure most
+        # likely to be sitting there on a demo link months after anyone looked,
+        # which is precisely the case this exists for.
+        return f"{driver} rejected our credentials (HTTP {exc.status or 401})"
+
+    if exc.error_class == ErrorClass.RATE_LIMITED:
+        # A rate limit doesn't spend an attempt either, so waiting for attempts
+        # to run out would mean waiting through twenty deferrals. Trust the
+        # vendor's own number instead: four seconds is worth waiting for a real
+        # model, two minutes is not, and no number at all means it won't say.
+        wait = exc.retry_after
+        if wait is not None and wait <= settings.llm_fallback_after_seconds:
+            return None
+        told = f"asked us to wait {wait:.0f}s" if wait is not None else "gave no retry window"
+        return f"{driver} rate-limited and {told}"
+
+    # Retryable: there are attempts left and the real model is the better
+    # output, so spend them first.
+    if not ctx.final_attempt:
+        return None
+    # Clipped, because this ends up in a sentence on the review page. The whole
+    # exchange is on the run page, which is where someone goes to read it.
+    return f"{driver} unavailable after {ctx.max_attempts} attempts: {exc.message[:120]}"
+
+
+async def _fall_back(inputs: dict, prompt, metrics: list[dict], reason: str, client) -> Result:
+    """Draft from the supplied numbers locally, and say so everywhere.
+
+    Three things make this a degradation rather than a lie: the text is
+    labelled `offline_drafter` on the review page, it goes through the same
+    validation as a model's output rather than around it, and an alert fires so
+    the provider gets fixed instead of quietly staying broken.
+    """
+    log.warning("llm fallback engaged for %s: %s", inputs.get("client_name") or "?", reason)
+    await notify.degraded(client_name=inputs.get("client_name", ""), reason=reason)
+
+    return Result(
+        output={
+            "text": drafting.compose(drafting.pairs_from_metrics(metrics)),
+            "driver": FALLBACK_DRIVER,
+            "model": "template",
+            "prompt_version": prompt.version,
+            "tokens": 0,
+            "fallback_reason": reason,
+        },
+        # The failed exchanges still ride along: the attempt inspector has to
+        # show what the provider actually said, or "why is this a template?"
+        # has no answer.
         calls=client.calls,
     )
 

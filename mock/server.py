@@ -32,6 +32,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app import drafting
+
 app = FastAPI(title="Mise mock vendor APIs", version="0.1.0")
 
 # Mutable so a demo can slow the vendors down at runtime — which is what makes
@@ -363,8 +365,11 @@ async def drive_create_file(request: Request) -> JSONResponse:
 #
 # For an actual model: `docker compose --profile llm up` with LLM_DRIVER=ollama,
 # or Groq's free tier with LLM_DRIVER=openai_compatible.
-
-_METRIC_LINE = re.compile(r"^- (?P<label>[^:]+):\s*(?P<display>.+?)\s*$", re.MULTILINE)
+#
+# The prose itself lives in `app/drafting.py`, because the hosted deployment
+# falls back to it when Groq is out of quota. What stays here is the deliberate
+# badness: production has no business owning a code path that fabricates a
+# statistic.
 
 
 @app.post("/llm/v1/chat/completions")
@@ -383,7 +388,7 @@ async def llm_chat_completions(request: Request) -> JSONResponse:
         mode = failure.mode
 
     prompt = "\n".join(m.get("content", "") for m in body.get("messages", []))
-    text = _compose_recap(_METRIC_LINE.findall(prompt), mode)
+    text = _degrade(drafting.compose(drafting.pairs_from_prompt(prompt)), mode)
 
     return JSONResponse(
         {
@@ -429,54 +434,18 @@ def _llm_failure(mode: str) -> JSONResponse:
     )
 
 
-def _compose_recap(metrics: list[tuple[str, str]], mode: str | None) -> str:
-    """Write the recap from the supplied numbers, and only those."""
-    values = {label.strip(): display.strip() for label, display in metrics}
+def _degrade(text: str, mode: str | None) -> str:
+    """Break a good draft in the specific ways a real model breaks one.
 
-    def value_of(*labels: str) -> str | None:
-        for label in labels:
-            if label in values:
-                return values[label]
-        return None
+    Every mode here returns **HTTP 200 with a well-formed response** — which is
+    the only kind of LLM failure a status code will never tell you about, and
+    therefore the only kind worth simulating. The status-code failures are
+    `_llm_failure` above; those are the easy half.
+    """
+    if not mode:
+        return text
 
-    views = value_of("Google Business Profile views")
-    directions = value_of("Direction requests")
-    reach = value_of("Instagram accounts reached")
-    followers = value_of("New Instagram followers")
-    reviews = value_of("New Google reviews")
-    rating = value_of("Average review rating")
-    sessions = value_of("Website sessions")
-    opens = value_of("Email open rate")
-    spend = value_of("Google Ads spend")
-    conversions = value_of("Ads-attributed calls and bookings")
-
-    recap = [
-        (
-            f"Your Google listing was seen {views} times last month, and {directions} "
-            "of those people went on to ask for directions to your door. That second "
-            "number is the one we care about most, because it is the one that ends "
-            "with somebody walking in and sitting down."
-        ),
-        (
-            f"On Instagram we reached {reach} accounts and picked up {followers} new "
-            f"followers, which came mostly from the food and kitchen posts. {reviews} "
-            f"guests left you a new Google review, and your rating is sitting at "
-            f"{rating}. Your website had {sessions} visits over the month, and {opens} "
-            "of the people we emailed opened the message — the menu update was the "
-            "one they opened most."
-        ),
-    ]
-    if spend and conversions:
-        recap.append(
-            f"You spent {spend} on Google Ads, and that brought in {conversions} "
-            "calls and bookings we can trace directly back to the campaign rather "
-            "than guess at."
-        )
-    else:
-        recap.append(
-            "All of the above came from the work already in place — no paid "
-            "budget went out this month, so none of these numbers were bought."
-        )
+    recap, recommendations = drafting.split(text)
 
     if mode == "fabricate":
         # The failure that matters. A number nobody supplied, an unsourceable
@@ -487,27 +456,10 @@ def _compose_recap(metrics: list[tuple[str, str]], mode: str | None) -> str:
         )
     if mode == "rambling":
         recap.append(" ".join(["We are delighted with this month's momentum."] * 12))
-
-    recommendations = [
-        (
-            "Post two short kitchen videos a week — they are what pulled the most "
-            "reach for you last month."
-        ),
-        (
-            "Reply to every new review within a day; it is the fastest way to keep "
-            "your rating where it is."
-        ),
-        "Add your updated menu photos to the Google listing before the weekend rush.",
-    ]
     if mode == "truncated":
         recommendations = recommendations[:1]
 
-    return (
-        "## Recap\n\n"
-        + "\n\n".join(recap)
-        + "\n\n## Recommendations\n\n"
-        + "\n".join(f"- {line}" for line in recommendations)
-    )
+    return drafting.assemble(recap, recommendations)
 
 
 # Drive's `q` grammar escapes a quote inside a literal as \'. Parsing that

@@ -62,6 +62,9 @@ steps:
       text: "{{ steps.draft.output.text }}"
       driver: "{{ steps.draft.output.driver }}"
       model: "{{ steps.draft.output.model }}"
+      # Empty unless the provider was unreachable and the draft came from the
+      # offline drafter instead. Stored so the review page can say so.
+      fallback_reason: "{{ steps.draft.output.fallback_reason }}"
       prompt_version: "{{ steps.draft.output.prompt_version }}"
       metrics: "{{ steps.metrics_gate.output.metrics }}"
       rules: "{{ config.reporting.rules }}"

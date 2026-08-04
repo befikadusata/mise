@@ -184,7 +184,8 @@ record for.
 | `status` | `draft` \| `blocked` \| `needs_review` \| `flagged` \| `approved` \| `rejected` |
 | `run_id` | The run that produced it; how *regenerate* becomes *replay* |
 | `prompt_version` | Which locked template produced it — reproducibility |
-| `driver` / `model` | `mock`/`mock-model` by default, `ollama`/`qwen3:4b` locally, `openai_compatible`/`<llama-class>` on Groq — the same report may be regenerated on a different backend, so both are recorded |
+| `driver` / `model` | `mock`/`mock-model` by default, `ollama`/`qwen3:4b` locally, `openai_compatible`/`llama-3.1-8b-instant` on Groq — the same report may be regenerated on a different backend, so both are recorded |
+| `fallback_reason` | Set only when `driver` is `offline_drafter`: why the real one didn't run. Stored rather than logged, because the person who needs to know a draft was written by a template is the reviewer reading it ([ADR-0008](adr/0008-hosted-demo-shape.md)) |
 | `input_metrics_json` | Exactly what the model was given |
 | `output_text` | The draft, never overwritten |
 | `edited_text` | What the human actually sent, when it differs |
