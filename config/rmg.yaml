@@ -1,0 +1,113 @@
+# Agency-specific values, referenced from workflow YAML as `config.*`.
+#
+# These live outside the workflow files so that pointing Mise at a different
+# Monday template or reassigning a department owner never touches the flow
+# itself.
+#
+# ⚠️  The Monday template and column IDs below are PLACEHOLDERS. They are
+# structured exactly the way real ones are, and swapping in RMG's actual values
+# is an edit to this file only — no code changes. This is open question 1 in
+# docs/01-problem-and-scope.md.
+
+monday:
+  client_template_id: "10457821"
+  employee_template_id: "10457866"
+  columns:
+    owner: person
+    due_date: date4
+    status: status
+    priority: priority_1
+  groups:
+    onboarding: onboarding
+    in_flight: topics
+
+# Department owner per service line. Emails, because that is what a non-engineer
+# can maintain — the Slack adapter resolves them to user IDs.
+owners:
+  social_media_management: social@restaurantmediagroup.example
+  video_and_reels: video@restaurantmediagroup.example
+  food_photography: photo@restaurantmediagroup.example
+  graphic_and_menu_design: design@restaurantmediagroup.example
+  influencer_outreach: partnerships@restaurantmediagroup.example
+  review_generation: reputation@restaurantmediagroup.example
+  listings_management: listings@restaurantmediagroup.example
+  google_business_profile: listings@restaurantmediagroup.example
+  google_ads: ads@restaurantmediagroup.example
+  sms_and_email_marketing: lifecycle@restaurantmediagroup.example
+  marketing_automation: ops@restaurantmediagroup.example
+  website_development: web@restaurantmediagroup.example
+
+# Always in the client channel regardless of what was purchased.
+always_invite:
+  - accounts@restaurantmediagroup.example
+
+documents:
+  always:
+    - kind: signed_agreement
+      label: Signed service agreement
+      required: true
+    - kind: brand_assets
+      label: Logo files and brand guidelines
+      required: true
+    - kind: menu_current
+      label: Current menu (PDF or images)
+      required: true
+
+  # Only chase a client for access they actually need. The reminder that is not
+  # sent matters as much as the one that is.
+  per_service:
+    google_business_profile:
+      - kind: gbp_owner_access
+        label: Google Business Profile owner access
+        required: true
+    listings_management:
+      - kind: gbp_owner_access
+        label: Google Business Profile owner access
+        required: true
+    google_ads:
+      - kind: google_ads_access
+        label: Google Ads account access (customer ID)
+        required: true
+    social_media_management:
+      - kind: meta_business_access
+        label: Meta Business Manager partner access
+        required: true
+    sms_and_email_marketing:
+      - kind: contact_list
+        label: Customer contact list with opt-in provenance
+        required: true
+    marketing_automation:
+      - kind: pos_integration_details
+        label: POS / booking platform integration details
+        required: false
+    website_development:
+      - kind: website_admin_access
+        label: Website hosting and admin credentials
+        required: true
+    food_photography:
+      - kind: shoot_availability
+        label: Available dates for the photography session
+        required: false
+
+email_sequences:
+  client_welcome:
+    - day: 0
+      template: welcome
+      channel: email
+    - day: 1
+      template: document_request
+      channel: email
+    - day: 3
+      template: kickoff_call_booking
+      channel: email
+    - day: 5
+      template: document_nudge
+      channel: sms
+
+  employee_welcome:
+    - day: 0
+      template: employee_welcome
+      channel: email
+    - day: 1
+      template: paperwork_request
+      channel: email

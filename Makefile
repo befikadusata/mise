@@ -1,0 +1,71 @@
+.PHONY: help up dash down logs demo demo-duplicate demo-failure prove-idempotency \
+        reset state runs dlq metrics dev dev-mock test clean
+
+MISE_URL ?= http://localhost:8080
+MOCK_URL ?= http://localhost:8081
+
+help:
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+up:  ## Start the app and the mock vendor APIs
+	docker compose up --build
+
+dash:  ## Print the dashboard URL
+	@echo "$(MISE_URL)"
+
+down:  ## Stop everything
+	docker compose down
+
+logs:  ## Tail the app log
+	docker compose logs -f app
+
+dev:  ## Run locally without Docker (needs the mock server on :8081)
+	MOCK_BASE_URL=http://localhost:8081 uvicorn app.main:app --reload --port 8080
+
+dev-mock:  ## Run the mock server locally without Docker
+	uvicorn mock.server:app --reload --port 8081
+
+demo:  ## Send one signed intake webhook
+	python3 scripts/send_intake.py --url $(MISE_URL)
+
+demo-duplicate:  ## Send the same webhook 5x concurrently — expect exactly 1 run
+	python3 scripts/send_intake.py --url $(MISE_URL) --repeat 5
+
+demo-failure:  ## Break a step permanently and watch it dead-letter and alert
+	@curl -s -XPOST $(MOCK_URL)/_mock/failures \
+		-d '{"target":"monday.create_item","mode":"graphql_error","times":-1}' >/dev/null
+	@python3 scripts/send_intake.py --url $(MISE_URL)
+	@echo "\nWatch it fail:  make logs   |   inspect it:  $(MISE_URL)  or  make dlq"
+
+prove-idempotency:  ## The scripted proof: 4 routes to a duplicate, 0 duplicates
+	python3 scripts/prove_idempotency.py --url $(MISE_URL) --mock-url $(MOCK_URL)
+
+state:  ## What the mock vendors think exists
+	@curl -s $(MOCK_URL)/_mock/state | python3 -m json.tool
+
+runs:  ## List runs
+	@curl -s $(MISE_URL)/api/runs | python3 -m json.tool
+
+dlq:  ## Open dead letters
+	@curl -s $(MISE_URL)/api/dead-letters | python3 -m json.tool
+
+metrics:  ## Operational counters
+	@curl -s $(MISE_URL)/metrics | python3 -m json.tool
+
+telegram-chat-id:  ## Print the chat ID for TELEGRAM_BOT_TOKEN (message the bot first)
+	@test -n "$(TELEGRAM_BOT_TOKEN)" || \
+		{ echo "Set TELEGRAM_BOT_TOKEN=... first, then send your bot any message."; exit 1; }
+	@curl -s "https://api.telegram.org/bot$(TELEGRAM_BOT_TOKEN)/getUpdates" \
+		| python3 -c "import json,sys; \
+		ids={str(u['message']['chat']['id']) for u in json.load(sys.stdin).get('result',[]) if 'message' in u}; \
+		print('\n'.join(ids) or 'No messages yet — send your bot a message, then re-run.')"
+
+reset:  ## Clear mock vendor state and injected failures
+	@curl -s -XPOST $(MOCK_URL)/_mock/reset | python3 -m json.tool
+
+test:  ## Run the test suite
+	python3 -m pytest -q
+
+clean:  ## Remove the local database
+	rm -rf data/

@@ -1,0 +1,67 @@
+{#
+  The client-facing view. Different audience, so different rules:
+
+  * plain-language step labels from the workflow YAML, never `task_gbp`
+  * skipped steps are absent — a client who didn't buy ads should not see an
+    "ads" line at all, greyed out or otherwise
+  * no adapter names, no idempotency keys, no vendor payloads
+  * a failure reads as "we're on it", because the operator already got the
+    alert and the client cannot act on a Monday 500
+#}
+{% extends "base.html" %}
+{% from "_macros.html" import bar %}
+{% block title %}{{ run.subject_ref }} — onboarding{% endblock %}
+
+{% block content %}
+<section class="tracker">
+  <h1>Welcome, {{ run.subject_ref }}</h1>
+  <p class="lede">Here's where your onboarding stands. This page updates itself.</p>
+
+  <div class="tracker-progress">
+    {{ bar(done, total, 'complete', 'large') }}
+    <strong>{{ done }} of {{ total }} complete</strong>
+  </div>
+
+  <ol class="checklist">
+  {% for step in steps %}
+    <li class="check check-{{ step.status }}">
+      <span class="check-mark"></span>
+      <span class="check-label">{{ labels.get(step.step_key) or step.step_key | humanise }}</span>
+      <span class="check-state">
+        {% if step.status == 'succeeded' %}done
+        {% elif step.status == 'running' %}in progress
+        {% elif step.status == 'failed' %}our team is on it
+        {% else %}queued{% endif %}
+      </span>
+    </li>
+  {% endfor %}
+  </ol>
+
+  {% if documents %}
+  <h2>What we still need from you</h2>
+  {% if outstanding %}
+    <ul class="documents">
+    {% for doc in outstanding %}
+      <li><span class="doc-dot"></span>{{ doc.label }}</li>
+    {% endfor %}
+    </ul>
+  {% else %}
+    <p class="all-clear">Nothing outstanding — every required document is in. Thank you.</p>
+  {% endif %}
+
+  {% set optional = documents | selectattr('status', 'equalto', 'pending')
+                              | rejectattr('required') | list %}
+  {% if optional %}
+    <p class="note">Optional, whenever you get a chance:
+      {{ optional | map(attribute='label') | join(', ') }}.</p>
+  {% endif %}
+  {% endif %}
+
+  <p class="tracker-foot">
+    Questions? Reply to your onboarding email and it reaches the team.
+  </p>
+  {# Demo affordance. A real deployment reaches this page from a signed link in
+     the welcome email, and would not offer a door into the operator view. #}
+  <p class="demo-note">Demo navigation — <a href="/runs/{{ run.id }}">operator view of this run</a></p>
+</section>
+{% endblock %}

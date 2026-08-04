@@ -1,0 +1,372 @@
+"""Mock vendor API server.
+
+Speaks the *shapes* of Monday GraphQL, the Slack Web API, and Drive v3 — not
+approximations of them. The point (docs/adr/0002-adapter-seam.md) is that the
+adapters run their real production code path against this, including the two
+vendor quirks that matter most:
+
+* Monday returns **HTTP 200 with an `errors` array**.
+* Slack returns **HTTP 200 with `{"ok": false}`** — and `name_taken` for a
+  channel that already exists, which the adapter treats as success.
+
+It also injects failures on demand, because a reliability story you cannot
+trigger on cue is not demonstrable.
+
+    # from the environment, at boot
+    MOCK_FAIL_MONDAY_CREATE_ITEM=500
+
+    # or at runtime, mid-demo
+    curl -XPOST localhost:8081/_mock/failures \
+         -d '{"target":"monday.create_item","mode":"500","times":2}'
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import os
+import re
+import time
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+app = FastAPI(title="Mise mock vendor APIs", version="0.1.0")
+
+# Mutable so a demo can slow the vendors down at runtime — which is what makes
+# "kill the worker mid-run" a reproducible step rather than a race against a
+# one-second run.
+LATENCY = {"ms": int(os.getenv("MOCK_LATENCY_MS", "0"))}
+
+# Monday's complexity budget, counted down like the real one so the adapter has
+# something truthful to record against `rate_budget`.
+COMPLEXITY = {"remaining": 1_000_000, "per_call": 10}
+
+_counter = itertools.count(1000)
+
+
+def _next_id(prefix: str) -> str:
+    return f"{prefix}{next(_counter)}"
+
+
+# --------------------------------------------------------------------- state
+
+STATE: dict[str, dict[str, Any]] = {
+    "monday_boards": {},   # id -> {id, name}
+    "monday_items": {},    # id -> {id, name, board_id, group_id, column_values}
+    "slack_channels": {},  # id -> {id, name, members}
+    "slack_users": {},     # email -> {id, email}
+    "drive_files": {},     # id -> {id, name, parents, mimeType}
+}
+
+# target -> {"mode": str, "times": int}. times<0 means "until reset".
+FAILURES: dict[str, dict] = {}
+
+
+def _load_env_failures() -> None:
+    """MOCK_FAIL_MONDAY_CREATE_ITEM=500 -> {"monday.create_item": {...}}"""
+    for key, value in os.environ.items():
+        match = re.fullmatch(r"MOCK_FAIL_([A-Z]+)_([A-Z_]+)", key)
+        if not match:
+            continue
+        adapter, action = match.group(1).lower(), match.group(2).lower()
+        FAILURES[f"{adapter}.{action}"] = {"mode": value, "times": -1}
+
+
+_load_env_failures()
+
+
+class Injected(Exception):
+    def __init__(self, mode: str):
+        self.mode = mode
+
+
+async def _maybe_fail(target: str) -> None:
+    """Consume one unit of any failure configured for this operation."""
+    if LATENCY["ms"]:
+        await asyncio.sleep(LATENCY["ms"] / 1000)
+
+    rule = FAILURES.get(target)
+    if not rule:
+        return
+    if rule["times"] == 0:
+        return
+    if rule["times"] > 0:
+        rule["times"] -= 1
+
+    mode = rule["mode"]
+    if mode == "timeout":
+        await asyncio.sleep(30)  # longer than the adapter's HTTP timeout
+    raise Injected(mode)
+
+
+# ------------------------------------------------------------------- control
+
+
+@app.post("/_mock/failures")
+async def set_failure(request: Request) -> dict:
+    body = await request.json()
+    target = body["target"]
+    FAILURES[target] = {"mode": str(body.get("mode", "500")), "times": int(body.get("times", 1))}
+    return {"ok": True, "failures": FAILURES}
+
+
+@app.get("/_mock/failures")
+def get_failures() -> dict:
+    return {"failures": FAILURES}
+
+
+@app.post("/_mock/latency")
+async def set_latency(request: Request) -> dict:
+    """Slow every vendor down, so a run lasts long enough to interrupt."""
+    body = await request.json()
+    LATENCY["ms"] = int(body.get("ms", 0))
+    return {"ok": True, "latency_ms": LATENCY["ms"]}
+
+
+@app.post("/_mock/reset")
+def reset() -> dict:
+    for bucket in STATE.values():
+        bucket.clear()
+    FAILURES.clear()
+    LATENCY["ms"] = int(os.getenv("MOCK_LATENCY_MS", "0"))
+    COMPLEXITY["remaining"] = 1_000_000
+    _load_env_failures()
+    return {"ok": True}
+
+
+@app.get("/_mock/state")
+def get_state() -> dict:
+    """Counts are what the idempotency proof asserts against."""
+    return {
+        "counts": {name: len(bucket) for name, bucket in STATE.items()},
+        "state": STATE,
+    }
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+# -------------------------------------------------------------------- monday
+
+
+@app.post("/monday")
+async def monday(request: Request) -> JSONResponse:
+    body = await request.json()
+    query = body.get("query", "")
+    variables = body.get("variables", {}) or {}
+
+    # Order matters: the items_page query also mentions `boards`, so the more
+    # specific match has to be tested first.
+    if "create_board" in query:
+        operation, handler = "create_board_from_template", _monday_create_board
+    elif "create_item" in query:
+        operation, handler = "create_item", _monday_create_item
+    elif "items_page" in query:
+        operation, handler = "items_page", _monday_list_items
+    elif "boards" in query:
+        operation, handler = "boards", _monday_list_boards
+    else:
+        return JSONResponse({"errors": [{"message": "unsupported query"}]}, status_code=200)
+
+    try:
+        await _maybe_fail(f"monday.{operation}")
+    except Injected as failure:
+        return _monday_failure(failure.mode)
+
+    data = handler(variables)
+    if "complexity" in query:
+        before = COMPLEXITY["remaining"]
+        COMPLEXITY["remaining"] = max(0, before - COMPLEXITY["per_call"])
+        data["complexity"] = {
+            "query": COMPLEXITY["per_call"],
+            "before": before,
+            "after": COMPLEXITY["remaining"],
+        }
+
+    return JSONResponse({"data": data}, status_code=200)
+
+
+def _monday_failure(mode: str) -> JSONResponse:
+    if mode in ("429", "rate_limited"):
+        # Monday reports this as HTTP 200 with an error body plus the exact
+        # number of seconds to wait — the adapter honours that value rather
+        # than applying its own backoff curve.
+        return JSONResponse(
+            {
+                "errors": [{"message": "Complexity budget exhausted"}],
+                "error_code": "ComplexityException",
+                "retry_in_seconds": 5,
+            },
+            status_code=200,
+        )
+    if mode == "graphql_error":
+        return JSONResponse(
+            {"errors": [{"message": "Column 'text99' does not exist on board"}]},
+            status_code=200,
+        )
+    return JSONResponse({"error_message": f"injected {mode}"}, status_code=int(mode))
+
+
+def _monday_create_board(variables: dict) -> dict:
+    board_id = _next_id("brd_")
+    STATE["monday_boards"][board_id] = {"id": board_id, "name": variables["name"]}
+    return {"create_board": {"id": board_id, "name": variables["name"]}}
+
+
+def _monday_create_item(variables: dict) -> dict:
+    item_id = _next_id("itm_")
+    STATE["monday_items"][item_id] = {
+        "id": item_id,
+        "name": variables["name"],
+        "board_id": variables["boardId"],
+        "group_id": variables.get("groupId"),
+        "column_values": variables.get("columnValues"),
+    }
+    return {"create_item": {"id": item_id, "name": variables["name"]}}
+
+
+def _monday_list_boards(variables: dict) -> dict:
+    return {"boards": list(STATE["monday_boards"].values())}
+
+
+def _monday_list_items(variables: dict) -> dict:
+    board_id = str(variables.get("boardId", ""))
+    items = [i for i in STATE["monday_items"].values() if str(i["board_id"]) == board_id]
+    return {"boards": [{"items_page": {"items": items}}]}
+
+
+# --------------------------------------------------------------------- slack
+
+
+@app.post("/slack/conversations.create")
+async def slack_create_channel(request: Request) -> JSONResponse:
+    body = await request.json()
+    name = body["name"]
+
+    try:
+        await _maybe_fail("slack.create_channel")
+    except Injected as failure:
+        return _slack_failure(failure.mode)
+
+    for channel in STATE["slack_channels"].values():
+        if channel["name"] == name:
+            # The one genuinely useful idempotency signal any of these vendors
+            # gives us.
+            return JSONResponse({"ok": False, "error": "name_taken"}, status_code=200)
+
+    channel_id = _next_id("C")
+    STATE["slack_channels"][channel_id] = {"id": channel_id, "name": name, "members": []}
+    return JSONResponse({"ok": True, "channel": STATE["slack_channels"][channel_id]})
+
+
+@app.get("/slack/conversations.list")
+async def slack_list_channels() -> JSONResponse:
+    return JSONResponse({"ok": True, "channels": list(STATE["slack_channels"].values())})
+
+
+@app.get("/slack/users.lookupByEmail")
+async def slack_lookup_user(email: str) -> JSONResponse:
+    user = STATE["slack_users"].setdefault(
+        email, {"id": _next_id("U"), "email": email, "name": email.split("@")[0]}
+    )
+    return JSONResponse({"ok": True, "user": user})
+
+
+@app.post("/slack/conversations.invite")
+async def slack_invite(request: Request) -> JSONResponse:
+    body = await request.json()
+    channel = STATE["slack_channels"].get(body["channel"])
+    if not channel:
+        return JSONResponse({"ok": False, "error": "channel_not_found"}, status_code=200)
+
+    added = [u for u in body["users"].split(",") if u not in channel["members"]]
+    channel["members"].extend(added)
+    if not added:
+        return JSONResponse({"ok": False, "error": "already_in_channel"}, status_code=200)
+    return JSONResponse({"ok": True, "channel": channel})
+
+
+@app.post("/slack/chat.postMessage")
+async def slack_post_message(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        await _maybe_fail("slack.post_message")
+    except Injected as failure:
+        return _slack_failure(failure.mode)
+    return JSONResponse(
+        {"ok": True, "channel": body["channel"], "ts": f"{time.time():.6f}"}
+    )
+
+
+def _slack_failure(mode: str) -> JSONResponse:
+    if mode in ("429", "rate_limited"):
+        return JSONResponse(
+            {"ok": False, "error": "ratelimited"}, status_code=200, headers={"Retry-After": "3"}
+        )
+    if mode in ("401", "auth"):
+        return JSONResponse({"ok": False, "error": "invalid_auth"}, status_code=200)
+    if mode == "500":
+        return JSONResponse({"ok": False, "error": "internal_error"}, status_code=200)
+    return JSONResponse({"ok": False, "error": f"injected_{mode}"}, status_code=200)
+
+
+# --------------------------------------------------------------------- drive
+
+
+@app.post("/drive/drive/v3/files")
+async def drive_create_file(request: Request) -> JSONResponse:
+    body = await request.json()
+
+    try:
+        await _maybe_fail("drive.create_client_folder")
+    except Injected as failure:
+        return JSONResponse(
+            {"error": {"code": int(failure.mode), "message": f"injected {failure.mode}"}},
+            status_code=int(failure.mode) if failure.mode.isdigit() else 500,
+        )
+
+    file_id = _next_id("fld_")
+    record = {
+        "id": file_id,
+        "name": body["name"],
+        "mimeType": body.get("mimeType"),
+        # Drive happily allows duplicate names in the same parent — it gives us
+        # nothing to deduplicate against, which is why the ledger exists.
+        "parents": body.get("parents", []),
+        "webViewLink": f"https://drive.google.com/drive/folders/{file_id}",
+    }
+    STATE["drive_files"][file_id] = record
+    return JSONResponse(record)
+
+
+# Drive's `q` grammar escapes a quote inside a literal as \'. Parsing that
+# properly here is the point: an adapter that forgets to escape must fail
+# against the mock the same way it would fail against Google.
+_Q_LITERAL = r"'((?:[^'\\]|\\.)*)'"
+
+
+def _unquote(value: str) -> str:
+    return value.replace("\\'", "'").replace("\\\\", "\\")
+
+
+@app.get("/drive/drive/v3/files")
+async def drive_list_files(q: str = "") -> JSONResponse:
+    """Supports the `name = '…' and mimeType = '…' and '…' in parents` form."""
+    name_match = re.search(rf"name\s*=\s*{_Q_LITERAL}", q)
+    mime_match = re.search(rf"mimeType\s*=\s*{_Q_LITERAL}", q)
+    parent_match = re.search(rf"{_Q_LITERAL}\s+in\s+parents", q)
+
+    files = list(STATE["drive_files"].values())
+    if name_match:
+        files = [f for f in files if f["name"] == _unquote(name_match.group(1))]
+    if mime_match:
+        files = [f for f in files if f.get("mimeType") == _unquote(mime_match.group(1))]
+    if parent_match:
+        parent = _unquote(parent_match.group(1))
+        files = [f for f in files if parent in (f.get("parents") or [])]
+
+    return JSONResponse({"files": files})

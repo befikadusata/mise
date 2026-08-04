@@ -1,0 +1,305 @@
+# 04 — Integrations
+
+Every platform below has at least one behaviour that breaks the obvious
+implementation. This document is where those live, because the difference
+between a demo and a system is whether these were found before or after launch.
+
+---
+
+## Monday.com
+
+**API:** GraphQL, single endpoint `https://api.monday.com/v2`
+**Auth:** `Authorization: <token>` header. Admin/member personal API token, or an
+app token via OAuth. Guests can't use personal tokens — OAuth or a short-lived
+token only. Viewers, deactivated users, and unconfirmed emails have no API access
+at all, which matters when picking the service account.
+
+### The one that will bite you
+
+**`create_item` has no idempotency guarantee.** The API documents no dedupe
+mechanism and no request-level idempotency key. Retry a `create_item` mutation
+and you get a second identical task on the client's board.
+
+This is not hypothetical. Webhook redelivery, worker crash-and-resume, and manual
+replay all produce retries by design. Mise handles it in three layers:
+
+1. **Ledger check** — `remote_refs` lookup on the step's deterministic
+   idempotency key before the call is made ([05](05-reliability.md#step-level-idempotency)).
+2. **Search-before-create** — for board and item creation, query for an existing
+   object matching the natural key first. Covers the case where the process died
+   between the vendor call succeeding and the ledger write committing.
+3. **Ledger write in the same transaction** as the step status update, so the
+   window in (2) is as small as SQLite can make it.
+
+### Rate limits — two dimensions, not one
+
+| Limit | Value |
+|---|---|
+| Complexity (personal token) | 10M points/min combined read+write (1M on trial/free) |
+| Complexity (app token) | 5M points/min read **and** 5M write, separately |
+| Max single query | 5M complexity points |
+| Daily calls | 1,000 (Free/Basic/Standard) · 10,000 (Pro) · 25,000 (Enterprise) — resets midnight UTC |
+| Requests/min | 1,000 (most plans) · 2,500 (Pro) · 5,000 (Enterprise) |
+| Board creation | 40 mutations/min |
+
+Two things follow. First, a rate-limited request only counts as **0.1 calls**
+against the daily quota — the API is explicitly designed to reward correct retry
+behaviour, so honouring `retry_in_seconds` from the error body is cheaper than
+guessing. Second, on a Standard plan 1,000 daily calls is not a large budget when
+each onboarding is ~12 mutations; the `rate_budget` table exists so the adapter
+throttles before it hits the wall rather than after.
+
+Queries include a `complexity { before after }` field to read remaining budget —
+Mise requests it on writes and records the value.
+
+### Mutations used
+
+```graphql
+mutation { create_board(board_name: $name, board_kind: private,
+                        template_id: $tid) { id } }
+
+mutation { create_item(board_id: $bid, group_id: $gid, item_name: $name,
+                       column_values: $json) { id } }
+```
+
+`column_values` is a **JSON-encoded string**, not a GraphQL object — a common
+source of 400s. Column IDs are per-board and must come from config, not from
+hardcoded guesses; see [open question 1](01-problem-and-scope.md#open-questions).
+
+**Errors:** `ComplexityException` (back off, read `retry_in_seconds`),
+`Minute limit rate exceeded` (honour `Retry-After`), and — importantly — GraphQL
+returns **HTTP 200 with an `errors` array** for many failures. The adapter
+classifies on the body, not the status code. Treating 200 as success is the
+second-most-likely bug in a Monday integration.
+
+---
+
+## Slack — *provisioning*
+
+**Role in Mise:** workspace provisioning only — channel creation, owner
+invitation, kickoff post. Operational alerting goes to Telegram instead; see
+[ADR-0007](adr/0007-open-source-stack.md) for why the two are split.
+
+**API:** `https://slack.com/api/*`, JSON over HTTPS
+**Auth:** Bot token (`xoxb-`), which survives the installing user being
+deactivated — the right choice for an unattended service.
+**Cost:** free. API access is not gated behind Slack's paid product tiers; the
+free plan's 90-day history limit affects message retention, not bot capability.
+
+### Required bot scopes
+
+| Method | Scope |
+|---|---|
+| `conversations.create` | `channels:manage` |
+| `conversations.invite` | `channels:manage` (+ `users:read` to resolve emails → IDs) |
+| `chat.postMessage` | `chat:write` |
+| `users.lookupByEmail` | `users:read.email` |
+
+Adding a scope requires reinstalling the app to the workspace — worth knowing
+before the demo, not during it.
+
+### Gotchas
+
+- Slack returns **HTTP 200 with `{"ok": false, "error": "..."}`** on failure.
+  Same lesson as Monday: classify on the body.
+- `name_taken` on `conversations.create` is **not an error** for our purposes —
+  it means a prior attempt succeeded. The adapter treats it as success and
+  resolves the existing channel ID, which is idempotency handed to us for free.
+- Channel names are lowercase, ≤ 80 chars, no spaces or periods. The slugify
+  filter in the workflow template handles it; `Vine & Oak Tavern` →
+  `client-vine-oak-tavern`.
+- Tier 2 rate limit (~20 req/min) on `conversations.create`. Fine for onboarding
+  volume, but the adapter honours `Retry-After` anyway.
+
+---
+
+## Telegram — *notifications*
+
+**Role in Mise:** every alert that needs to reach a human — dead-letter
+notifications, run failures, report-ready-for-review pings, document-collection
+reminders.
+
+**API:** `https://api.telegram.org/bot<token>/*`
+**Auth:** a bot token from @BotFather. No OAuth, no app review, no workspace.
+**Cost:** free, unlimited.
+
+### Why not use it for provisioning too
+
+**A Telegram bot cannot create a group, and cannot add users to a group** — users
+must join voluntarily. The onboarding workflow's "create `#client-{name}` and
+invite the four department owners" step is therefore impossible via the Bot API.
+Doing it anyway would require an MTProto userbot driven by a real user session
+and phone number, which is a materially worse security story for a marginal gain.
+
+So Telegram does the job it is unmatched at — reaching a person with sixty
+seconds of setup — and Slack keeps the job it is actually built for.
+
+### Methods used
+
+| Purpose | Method |
+|---|---|
+| Send an alert | `sendMessage` (`chat_id`, `text`, `parse_mode=MarkdownV2`) |
+| Deep-link a run | Inline keyboard button → dashboard URL |
+| Verify config at boot | `getMe` |
+
+### Gotchas
+
+- **`chat_id` must be discovered, not guessed.** The bot has to be messaged (or
+  added to a group) once, then the ID is read from `getUpdates`. Mise exposes
+  `make telegram-chat-id` to do this, because it's the single most common
+  first-run stumble.
+- **`MarkdownV2` escaping is strict.** `_ * [ ] ( ) ~ > # + - = | { } . !` all
+  require backslash-escaping, including inside otherwise-plain text. An
+  unescaped `.` in a client name returns 400. The adapter escapes centrally
+  rather than at each call site.
+- Rate limits: ~30 messages/sec overall, ~20/min to a single group. Alert volume
+  is nowhere near this, but a retry storm could be — so alerts are deduplicated
+  per `(run_id, step_id, error_class)` with a cooldown window. An alerting system
+  that floods during an incident is an alerting system people mute.
+- HTTP 200 with `{"ok": false, "description": "..."}` on failure, same as Slack.
+
+---
+
+## Google Drive
+
+**API:** Drive v3
+**Auth:** Service account with a JSON key.
+
+### The one that will bite you
+
+**Service accounts have no storage quota of their own.** A service account
+creating a file in "its own" Drive fails with
+`403 storageQuotaExceeded` — including when that Drive is completely empty,
+which makes the error message actively misleading.
+
+Three fixes exist. The free-stack constraint rules out the usual one.
+
+1. **Shared Drive** — add the service account as a member; storage is charged to
+   the organisation. Clean, and the standard answer. **But Shared Drives are a
+   Google Workspace Business Standard+ feature**, so this path costs money and is
+   unavailable on a personal account. It is the right production answer *if RMG
+   already has Workspace*, and the adapter supports it via
+   `GDRIVE_SHARED_DRIVE_ID` + `supportsAllDrives=true`.
+2. **OAuth user credentials** — the app acts as a real Google user against their
+   own My Drive (15 GB free on a personal account). No Workspace licence, no
+   quota problem. Costs a one-time consent flow and refresh-token storage.
+   **This is the default**, because it keeps the stack free
+   ([ADR-0007](adr/0007-open-source-stack.md)).
+3. **Domain-wide delegation** — service account impersonates a Workspace user.
+   Most powerful, largest blast radius, requires Workspace admin. Reserved for
+   employee onboarding if account provisioning lands in scope.
+
+The adapter reads whichever is configured and fails loudly at boot if neither is,
+rather than at step 2 of a client's onboarding.
+
+### Other limits
+
+- 750 GB/day upload per user across My Drive and all Shared Drives.
+- Folder creation is `files.create` with
+  `mimeType: application/vnd.google-apps.folder` and a `parents` array.
+- Drive **allows duplicate folder names in the same parent** — there is no unique
+  constraint to lean on, so folder creation gets the same
+  search-before-create treatment as Monday items.
+
+---
+
+## Google Business Profile
+
+**Not called in v1.** Documented here because the reason is the design decision.
+
+Enabling the API in a Google Cloud project is *not* the same as having access.
+Google requires a separate, manual, one-time approval before granting a project
+any quota at all: an unapproved project sits at **0 QPM**, and approval shows up
+as 300 QPM. The application form gates on managing a **verified** Business
+Profile that has been **active for 60+ days**, with a website listed on it.
+Because the data is user-owned rather than project-owned, auth is **OAuth 2.0**,
+not a service account — which means a consent flow and refresh-token storage,
+not a key file.
+
+Realistic lead time is days to weeks. Building v1's reporting path on an API
+that returns nothing until a human at Google approves a form is how a working
+demo becomes a broken one. v1 reads from `client_metrics` with
+`source = 'manual' | 'sheet'`; the adapter seam for `source = 'gbp_api'` is
+already in the schema, so switching over post-approval is a new adapter, not a
+redesign.
+
+Same reasoning applies to Meta and Google Ads: both need OAuth, app review, and
+per-client access grants. All three are v2, and all three are *scheduling*
+problems rather than engineering problems — which is precisely why they should be
+started early and designed around, not blocked on.
+
+---
+
+## Email / SMS
+
+**v1:** the adapter writes scheduled sends to a local `scheduled_messages` table
+and the dashboard shows them. This is honest — it demonstrates the orchestration
+and sequencing without pretending to a provider integration that isn't wired up.
+
+**v2:** swap the adapter body for the real ESP. RMG's stack determines which
+(GoHighLevel, Klaviyo, Twilio, Gmail API); the workflow YAML doesn't change.
+
+---
+
+## LLM providers
+
+One `llm` adapter, three drivers, selected by environment variable. Every call is
+**server-side**; no key ever reaches a browser.
+
+That last point is worth stating because the earlier draft of this project called
+`api.anthropic.com` directly from client-side JavaScript with no key at all —
+which works only inside a sandbox that injects auth, and 401s everywhere else. A
+generated report that fails in front of the person evaluating it is worse than no
+report.
+
+| Driver | Config | Cost | Used for |
+|---|---|---|---|
+| `ollama` | `LLM_MODEL=qwen3:4b` | **$0** — MIT, offline, no account | **`docker compose up` default** |
+| `openai_compatible` | `LLM_BASE_URL=https://api.groq.com/openai/v1` | **$0**, no card | **Hosted demo default** |
+| `openai_compatible` | `LLM_BASE_URL=https://openrouter.ai/api/v1` | $0 (50 req/day) | Documented fallback |
+| `anthropic` | `LLM_MODEL=claude-opus-5` | ~$0.025/report | Supported, unused |
+
+**There is no paid dependency.** Provider selection reasoning — including why
+Groq over Google AI Studio despite AI Studio's higher limits — is in
+[ADR-0007](adr/0007-open-source-stack.md).
+
+### Groq — hosted default
+
+**Endpoint:** `https://api.groq.com/openai/v1` (OpenAI-compatible, so one driver
+covers Groq, OpenRouter, and most others)
+**Auth:** API key, no credit card
+**Limits:** 14,400 requests/day · 30 RPM · **6,000 tokens/minute**
+
+The token limit binds before the request limit. A report is ~1.5K in + 700 out
+≈ 2.2K tokens, so throughput is roughly **two reports per minute**. Month-end
+generation across 50 clients therefore queues rather than fanning out — the LLM
+adapter reserves a token budget from the same `rate_budget` table built for
+Monday's complexity limits ([03](03-data-model.md#operations)) and defers when
+the window is spent. One mechanism, two consumers.
+
+Rate limits apply at the **organisation** level, so issuing extra API keys does
+not raise them — worth knowing before trying that as a workaround.
+
+Groq serves open-weight models only (Llama, Qwen, gpt-oss class). Model IDs live
+in config and are verified at build time, because Groq's catalogue rotates and a
+hardcoded model ID is how an integration breaks quietly six months later.
+
+### Why open-weight is sufficient
+
+Producing 150 words of clean prose from eight supplied numbers is constrained
+writing, not reasoning. Correctness — never stating a number nobody supplied — is
+enforced by the deterministic post-generation validation in
+[06](06-ai-features.md#post-generation-validation), a plain numeric containment
+check whose strength is independent of model quality. The guardrail carries the
+correctness burden; the model only has to write well.
+
+### Anthropic driver
+
+Retained and supported, though unused by default. RMG's posting names Claude, so
+if they standardise on it the switch is one environment variable. Messages API,
+`claude-opus-5`; the report path would set `output_config: {effort: "low"}`,
+since adaptive thinking is on by default on that model and deliberation adds
+nothing to a task with no deliberation in it.
+
+For reference, the production cost if RMG did standardise on Claude: $5/$25 per
+MTok works out to **~$0.025 per report**, about $1.25/month across 50 clients.

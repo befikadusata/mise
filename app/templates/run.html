@@ -1,0 +1,204 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, json_block %}
+{% block title %}{{ run.subject_ref or run.id }} — Mise{% endblock %}
+
+{% block content %}
+<nav class="crumbs"><a href="/">Runs</a> <span>/</span> {{ run.subject_ref or run.id }}</nav>
+
+<section class="run-head">
+  <div>
+    <h1>{{ run.subject_ref or 'Run' }} {{ status(run.status) }}</h1>
+    <p class="meta">
+      <span>{{ run.workflow | humanise }} <span class="version">v{{ run.workflow_version }}</span></span>
+      <span>started {{ run.created_at | ago }}</span>
+      <span>took {{ elapsed(run.created_at, run.completed_at) }}</span>
+      <span class="mono" title="run id">{{ run.id }}</span>
+    </p>
+  </div>
+
+  <div class="actions">
+    <a class="button" href="/onboarding/{{ run.id }}">Client view</a>
+    <form method="post" action="/runs/{{ run.id }}/replay?mode=failed">
+      <button class="button" type="submit"
+              title="Re-queue only the failed steps and let their dependents unblock">
+        Replay failed</button>
+    </form>
+    <form method="post" action="/runs/{{ run.id }}/replay?mode=all"
+          onsubmit="return confirm('Reset every step, including the successful ones, and run the whole workflow again?\n\nNothing is created twice — every create short-circuits on its ledger entry. This is the idempotency proof.')">
+      <button class="button button-ghost" type="submit"
+              title="Reset every step. The ledger makes this safe — the vendor state must come out unchanged">
+        Replay all</button>
+    </form>
+  </div>
+</section>
+
+<details class="payload" id="d-payload">
+  <summary>Intake payload — the webhook that started this</summary>
+  {{ json_block('payload', run.payload) }}
+  <p class="note mono">event_key {{ run.event_key }}</p>
+  <p class="note">The unique index on that key is why a redelivered webhook is a
+    no-op rather than a second onboarding.</p>
+</details>
+
+<section class="panel">
+  <h2>Step timeline <span class="count">{{ steps | length }}</span></h2>
+  <p class="note">Every step of the plan exists as a row, including the ones
+    deliberately not run — "why was there no ads task?" should have an answer here.</p>
+
+  <ol class="timeline">
+  {% for step in steps %}
+    <li class="step step-{{ step.status }}">
+      <details id="d-{{ step.id }}" {{ 'open' if step.status == 'failed' }}>
+        <summary>
+          <span class="dot"></span>
+          <span class="step-key">
+            <code>{{ step.step_key }}</code>
+            {% if labels.get(step.step_key) %}
+              <span class="step-label">{{ labels[step.step_key] }}</span>
+            {% endif %}
+          </span>
+          <span class="step-call mono">{{ step.adapter }}.{{ step.action }}</span>
+          <span class="step-facts">
+            {% if step.attempts %}
+              <span title="vendor calls recorded for this step">{{ step.attempts | length }}
+                call{{ '' if step.attempts | length == 1 else 's' }}</span>
+            {% endif %}
+            {#
+              `attempt` counts attempts *consumed*, and it is incremented when a
+              step dead-letters. So a settled step reports a total, and only an
+              unsettled one reports "attempt N of M" — otherwise a terminal
+              error that was never retried reads as "attempt 2 of 5".
+            #}
+            {% if step.attempt and step.status == 'failed' %}
+              <span class="warn-text" title="attempts used before dead-lettering">
+                {{ step.attempt }} attempt{{ '' if step.attempt == 1 else 's' }}</span>
+            {% elif step.attempt and step.status == 'succeeded' %}
+              <span class="warn-text" title="it recovered on a retry">
+                succeeded on attempt {{ step.attempt + 1 }}</span>
+            {% elif step.attempt %}
+              <span class="warn-text" title="attempts consumed so far">attempt
+                {{ step.attempt + 1 }}/{{ step.max_attempts }}</span>
+            {% endif %}
+            {% if step.rate_limit_deferrals %}
+              <span class="warn-text" title="rate limits do not consume an attempt">
+                {{ step.rate_limit_deferrals }} deferral{{ '' if step.rate_limit_deferrals == 1 else 's' }}</span>
+            {% endif %}
+            {% if step.started_at %}
+              <span>{{ elapsed(step.started_at, step.completed_at) }}</span>
+            {% endif %}
+          </span>
+          {{ status(step.status) }}
+        </summary>
+
+        <div class="step-body">
+          {% if step.status == 'skipped' %}
+            <p class="note">Not run: <code>when: {{ step.when_expr }}</code> was false
+              for this payload. Evaluated at intake, so the whole plan was known
+              before anything executed.</p>
+          {% endif %}
+
+          {% if step.status == 'failed' %}
+            <div class="error">
+              <strong>{{ step.error_class | humanise }}</strong>
+              <span>{{ step.error_message }}</span>
+            </div>
+          {% endif %}
+
+          {% if step.next_attempt_at %}
+            <p class="note">Next attempt {{ step.next_attempt_at | ago }}.</p>
+          {% endif %}
+
+          <dl class="facts">
+            {% if step.depends_on %}
+              <dt>depends on</dt><dd class="mono">{{ step.depends_on | join(', ') }}</dd>
+            {% endif %}
+            {% if step.when_expr %}
+              <dt>when</dt><dd class="mono">{{ step.when_expr }}</dd>
+            {% endif %}
+            {% if step.idempotency_key %}
+              <dt title="sha256(run_id || step_key || canonical_json(inputs))">idempotency key</dt>
+              <dd class="mono truncate">{{ step.idempotency_key }}</dd>
+            {% endif %}
+            {% if step.output and step.output.adopted %}
+              <dt>adopted</dt>
+              <dd>Found an existing object instead of creating one — search-before-create
+                closed the crash window between the vendor call and our commit.</dd>
+            {% endif %}
+          </dl>
+
+          {{ json_block('rendered inputs', step.inputs) }}
+          {{ json_block('output', step.output) }}
+
+          {% if step.attempts %}
+            <h3>Vendor calls</h3>
+            <p class="note">Exactly what was sent and exactly what came back.
+              Credentials are redacted on write, before the row is inserted.</p>
+            {% for attempt in step.attempts %}
+              <details class="attempt" id="d-{{ attempt.id }}"
+                       {{ 'open' if attempt.error_class }}>
+                <summary>
+                  <span class="attempt-no">#{{ attempt.attempt_no }}</span>
+                  {% set request = attempt.request or {} %}
+                  {% if request.method %}
+                    <span class="method">{{ request.method }}</span>
+                    <span class="url mono truncate">{{ request.url }}</span>
+                  {% elif request.short_circuit %}
+                    {# A ledger hit. Recorded precisely so a step that completes
+                       without touching a vendor doesn't look like a bug. #}
+                    <span class="method method-none">none</span>
+                    <span class="url">{{ request.short_circuit }}</span>
+                  {% else %}
+                    <span class="method method-none">local</span>
+                    <span class="url">no HTTP call — handled in-process</span>
+                  {% endif %}
+                  {% if attempt.response_status %}
+                    <span class="http http-{{ (attempt.response_status // 100) }}">
+                      {{ attempt.response_status }}</span>
+                  {% endif %}
+                  {% if attempt.error_class %}
+                    <span class="pill pill-failed">{{ attempt.error_class | humanise }}</span>
+                  {% endif %}
+                  <span class="muted">{{ attempt.latency_ms }}ms · {{ attempt.created_at | ago }}</span>
+                </summary>
+                {% if attempt.error_message %}
+                  <div class="error"><span>{{ attempt.error_message }}</span></div>
+                {% endif %}
+                {{ json_block('request' if request.method else 'detail', attempt.request) }}
+                {{ json_block('response', attempt.response) }}
+              </details>
+            {% endfor %}
+          {% endif %}
+
+          {% if step.status in ('failed', 'pending') %}
+            <form method="post" action="/steps/{{ step.id }}/retry" class="step-action">
+              <button class="button button-small" type="submit">Retry this step</button>
+              <span class="note">Re-queues this step alone. Anything it already
+                created is found in the ledger, not created again.</span>
+            </form>
+          {% endif %}
+        </div>
+      </details>
+    </li>
+  {% endfor %}
+  </ol>
+</section>
+
+{% if documents %}
+<section class="panel">
+  <h2>Documents <span class="count">{{ documents | length }}</span></h2>
+  <table>
+    <thead><tr><th>Document</th><th>Required</th><th>Status</th><th>Received</th></tr></thead>
+    <tbody>
+    {% for doc in documents %}
+      <tr>
+        <td>{{ doc.label }} <code class="muted">{{ doc.kind }}</code></td>
+        <td class="muted">{{ 'required' if doc.required else 'optional' }}</td>
+        <td>{{ status(doc.status) }}</td>
+        <td class="muted">{{ doc.received_at | ago if doc.received_at else '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

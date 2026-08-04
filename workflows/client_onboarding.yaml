@@ -1,0 +1,240 @@
+# Client onboarding.
+#
+# This file is the point of the whole design: adding a service line is a YAML
+# block, not a code change (docs/adr/0001-workflows-as-data.md).
+#
+# `when:` may reference run inputs and `config`, never other steps' outputs —
+# conditions are evaluated at intake so the full plan, including the steps
+# deliberately not running, is visible before any vendor is touched.
+
+name: client_onboarding
+version: 3
+
+inputs:
+  required:
+    - client_name
+    - location
+    - services
+    - primary_contact_email
+
+steps:
+  # --- provisioning: no dependencies, so these run concurrently -------------
+
+  - id: drive_folder
+    label: "Client folder in Google Drive"
+    adapter: drive
+    action: create_client_folder
+    inputs:
+      name: "{{ client_name }}"
+      subfolders: [Contracts, Brand Assets, Photography, Reports, Ad Creative]
+
+  - id: monday_board
+    label: "Project board with the onboarding checklist"
+    adapter: monday
+    action: create_board_from_template
+    inputs:
+      name: "{{ client_name }} — {{ location }}"
+      template_id: "{{ config.monday.client_template_id }}"
+
+  - id: slack_channel
+    label: "Shared Slack channel for your account team"
+    adapter: slack
+    action: create_channel
+    inputs:
+      name: "client-{{ client_name | slugify }}"
+      invite: "{{ owners_for(services) }}"
+
+  # --- one task per purchased service --------------------------------------
+  # A client who bought three services gets three tasks. The other nine steps
+  # are recorded as `skipped`, so "why was there no ads task?" has an answer.
+
+  - id: task_social
+    label: "Content calendar + social platform audit"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'social_media_management' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Build content calendar + platform audit"
+      owner: "{{ config.owners.social_media_management }}"
+      due_in_days: 3
+
+  - id: task_video
+    label: "First reels shoot scheduled"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'video_and_reels' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Schedule first reels shoot + shot list"
+      owner: "{{ config.owners.video_and_reels }}"
+      due_in_days: 7
+
+  - id: task_photography
+    label: "Food photography session booked"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'food_photography' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Book food photography session"
+      owner: "{{ config.owners.food_photography }}"
+      due_in_days: 7
+
+  - id: task_design
+    label: "Brand assets collected + menu audit"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'graphic_and_menu_design' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Collect brand assets + audit current menu"
+      owner: "{{ config.owners.graphic_and_menu_design }}"
+      due_in_days: 5
+
+  - id: task_influencer
+    label: "Local influencer shortlist"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'influencer_outreach' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Build local influencer shortlist"
+      owner: "{{ config.owners.influencer_outreach }}"
+      due_in_days: 10
+
+  - id: task_reviews
+    label: "Review request flow + response SLA"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'review_generation' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Set up review request flow + response SLA"
+      owner: "{{ config.owners.review_generation }}"
+      due_in_days: 5
+
+  - id: task_listings
+    label: "Directory listings audit (NAP consistency)"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'listings_management' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Audit listings across directories (NAP consistency)"
+      owner: "{{ config.owners.listings_management }}"
+      due_in_days: 5
+
+  - id: task_gbp
+    label: "Google Business Profile access + baseline audit"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'google_business_profile' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Claim GBP owner access + baseline profile audit"
+      owner: "{{ config.owners.google_business_profile }}"
+      due_in_days: 3
+
+  - id: task_ads
+    label: "Google Ads campaign structure"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'google_ads' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Build initial Google Ads campaign structure"
+      owner: "{{ config.owners.google_ads }}"
+      due_in_days: 7
+
+  - id: task_messaging
+    label: "SMS/email list import + compliance opt-in"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'sms_and_email_marketing' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Import list + set up SMS/email compliance opt-in"
+      owner: "{{ config.owners.sms_and_email_marketing }}"
+      due_in_days: 7
+
+  - id: task_automation
+    label: "Automation flows mapped"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'marketing_automation' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Map automation flows + integration checklist"
+      owner: "{{ config.owners.marketing_automation }}"
+      due_in_days: 10
+
+  - id: task_website
+    label: "Website audit + admin handover"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "'website_development' in services"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Website audit + hosting/admin access handover"
+      owner: "{{ config.owners.website_development }}"
+      due_in_days: 7
+
+  # --- kickoff: waits for everything a human would want linked in it --------
+
+  - id: slack_kickoff
+    label: "Kickoff summary posted to your channel"
+    adapter: slack
+    action: post_message
+    depends_on: [slack_channel, monday_board, drive_folder]
+    inputs:
+      channel: "{{ steps.slack_channel.output.channel_id }}"
+      text: |
+        :tada: *{{ client_name }}* ({{ location }}) is onboarded.
+
+        • Monday board: `{{ steps.monday_board.output.board_id }}`
+        • Drive folder: {{ steps.drive_folder.output.url }}
+        • Services: {{ services | join(', ') }}
+        • Primary contact: {{ primary_contact_email }}
+
+        Document collection is open — reminders go out on days 2, 5 and 9.
+
+  - id: welcome_sequence
+    label: "Welcome email sequence scheduled"
+    adapter: email
+    action: schedule_sequence
+    inputs:
+      to: "{{ primary_contact_email }}"
+      sequence: client_welcome
+
+  - id: request_documents
+    label: "Document checklist opened"
+    adapter: documents
+    action: open_collection
+    inputs:
+      checklist: "{{ document_checklist_for(services) }}"
+      remind_on_days: [2, 5, 9]

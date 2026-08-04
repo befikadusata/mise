@@ -1,0 +1,59 @@
+# Two services by default: the app and the mock vendor APIs.
+#
+#   docker compose up                    # onboarding, reliability, dashboard
+#   docker compose --profile llm up      # adds local Ollama for AI reports
+#
+# Ollama sits behind a profile because it pulls ~2.5 GB on first run, and a
+# reviewer who wants to watch an onboarding run should not wait for a model
+# download to do it.
+
+services:
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      MOCK_MODE: "true"
+      MOCK_BASE_URL: "http://mock:8081"
+      DATABASE_PATH: "/srv/data/mise.db"
+      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-dev-secret-change-me}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      # Real alerting works the moment these are set; everything else stays mocked.
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://ollama:11434}"
+    volumes:
+      - mise-data:/srv/data
+    depends_on:
+      mock:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mock:
+    build: .
+    command: ["uvicorn", "mock.server:app", "--host", "0.0.0.0", "--port", "8081"]
+    ports:
+      - "8081:8081"
+    environment:
+      # Failure injection can also be driven at runtime via POST /_mock/failures,
+      # which is how the demo triggers a failure without a restart.
+      MOCK_LATENCY_MS: "${MOCK_LATENCY_MS:-0}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8081/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  mise-data:
+  ollama-models:

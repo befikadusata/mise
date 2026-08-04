@@ -1,0 +1,31 @@
+{% macro status(value) %}
+<span class="pill pill-{{ value }}">{{ value | humanise }}</span>
+{% endmacro %}
+
+{% macro tile(label, value, hint='', tone='') %}
+<div class="tile {{ 'tile-' ~ tone if tone }}">
+  <span class="tile-value">{{ value }}</span>
+  <span class="tile-label">{{ label }}</span>
+  {% if hint %}<span class="tile-hint">{{ hint }}</span>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro bar(done, total, noun='steps complete', tone='') %}
+<span class="bar {{ 'bar-' ~ tone if tone }}" title="{{ done }} of {{ total }} {{ noun }}">
+  <span class="bar-fill" style="width: {{ ((100 * done / total) | round | int) if total else 0 }}%"></span>
+</span>
+{% endmacro %}
+
+{#
+  A JSON block. `pretty` runs before autoescaping, so a client called
+  <script>alert(1)</script> is rendered as text — which, given that every value
+  in here arrives from a webhook payload or a vendor response, is the point.
+#}
+{% macro json_block(caption, value) %}
+{% if value is not none %}
+<div class="json">
+  <span class="json-caption">{{ caption }}</span>
+  <pre>{{ value | pretty }}</pre>
+</div>
+{% endif %}
+{% endmacro %}

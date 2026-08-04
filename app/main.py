@@ -1,0 +1,149 @@
+"""FastAPI application: intake, read API, and the in-process worker.
+
+One process, one file-backed database. The worker is an asyncio task inside the
+same app rather than a second service, because at this volume a broker would be
+infrastructure with nothing to do (docs/adr/0003-sqlite-and-polling-worker.md).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+
+from . import dashboard, db, reads, replay, webhooks, worker, workflows
+from .config import get_settings
+
+logging.basicConfig(
+    level=get_settings().log_level,
+    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+)
+log = logging.getLogger("mise")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    db.connect()
+
+    # Load every workflow at boot so a malformed YAML file fails here, loudly,
+    # rather than halfway through provisioning a client.
+    loaded = workflows.load_all()
+    log.info("loaded %d workflow(s): %s", len(loaded), ", ".join(sorted(loaded)))
+    log.info("mock_mode=%s", settings.mock_mode)
+
+    stop = asyncio.Event()
+    task: asyncio.Task | None = None
+    if settings.worker_enabled:
+        task = asyncio.create_task(worker.run_forever(stop))
+
+    try:
+        yield
+    finally:
+        stop.set()
+        if task:
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(task, timeout=5)
+        db.close()
+
+
+app = FastAPI(
+    title="Mise",
+    description="Onboarding and reporting orchestration.",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+app.include_router(webhooks.router)
+app.include_router(dashboard.router)
+app.mount(
+    "/static",
+    StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),
+    name="static",
+)
+
+api = APIRouter(prefix="/api", tags=["api"])
+
+# The read routes are thin: every query lives in `reads`, which the dashboard
+# renders from too. Two surfaces answering "did this step succeed" from two
+# queries is two answers waiting to disagree.
+
+
+@api.get("/runs")
+def list_runs(limit: int = 50, status: str | None = None) -> dict:
+    return {"runs": reads.run_list(limit=limit, status=status)}
+
+
+@api.get("/runs/{run_id}")
+def get_run(run_id: str) -> dict:
+    detail = reads.run_detail(run_id)
+    if not detail:
+        raise HTTPException(404, "run not found")
+    return detail
+
+
+@api.post("/runs/{run_id}/replay")
+def replay_run(run_id: str, mode: str = "failed") -> dict:
+    """Re-queue a run's steps.
+
+    `mode=failed` is the operational path: fix whatever broke, replay, and only
+    the dead-lettered step and its blocked dependents run again.
+
+    `mode=all` resets even the successful steps. It exists to prove the ledger:
+    the whole workflow re-executes and the vendor state must come out
+    unchanged, because every create short-circuits on its `remote_refs` entry.
+    """
+    try:
+        return replay.replay_run(run_id, mode)
+    except replay.ReplayError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@api.post("/steps/{step_id}/retry")
+def retry_step(step_id: str) -> dict:
+    try:
+        return replay.retry_step(step_id)
+    except replay.ReplayError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@api.get("/dead-letters")
+def list_dead_letters(include_resolved: bool = False) -> dict:
+    return {"dead_letters": reads.dead_letters(include_resolved)}
+
+
+@api.get("/workflows")
+def list_workflows() -> dict:
+    return {
+        name: {
+            "version": wf.version,
+            "required_inputs": wf.required_inputs,
+            "steps": [
+                {"id": s.id, "adapter": s.adapter, "action": s.action,
+                 "depends_on": s.depends_on, "when": s.when}
+                for s in wf.steps
+            ],
+        }
+        for name, wf in workflows.load_all().items()
+    }
+
+
+app.include_router(api)
+
+
+@app.get("/health")
+def health() -> dict:
+    return {
+        "status": "ok",
+        "mock_mode": get_settings().mock_mode,
+        "worker_last_tick_at": worker.last_tick_at(),
+    }
+
+
+@app.get("/metrics")
+def metrics() -> dict:
+    """Operational counters — the same numbers the dashboard renders as tiles."""
+    return reads.metrics()

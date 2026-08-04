@@ -1,0 +1,166 @@
+"""Run creation and step materialisation.
+
+Intake writes the *whole plan* before anything executes: every step of the run
+exists as a row, including the ones deliberately not running. "Why didn't the
+ads task get created?" should be answerable from the dashboard with "the client
+didn't buy ads" — which requires `skipped` to be a row, not an absent one
+(docs/03-data-model.md).
+"""
+
+from __future__ import annotations
+
+import json
+
+from . import db, workflows
+from .ids import canonical_json, event_key, now_iso, ulid
+from .templating import build_context, evaluate_condition
+from .workflows import Workflow
+
+
+class IntakeError(Exception):
+    """The submission cannot start a run. Always a 4xx, never a retry."""
+
+
+def create_run(
+    workflow_name: str,
+    payload: dict,
+    *,
+    source: str,
+    source_event_id: str | None,
+) -> tuple[str, bool]:
+    """Create a run and materialise its steps.
+
+    Returns `(run_id, is_duplicate)`. A duplicate is a completely normal
+    outcome — Typeform and Google Forms both retry on timeout, so the same
+    submission legitimately arrives more than once.
+    """
+    workflow = workflows.get(workflow_name)
+
+    missing = [key for key in workflow.required_inputs if key not in payload]
+    if missing:
+        raise IntakeError(f"missing required input(s): {', '.join(missing)}")
+
+    key = event_key(source, source_event_id, payload)
+
+    existing = db.query_one("SELECT id FROM runs WHERE event_key = ?", (key,))
+    if existing:
+        return existing["id"], True
+
+    run_id = ulid()
+    subject = str(payload.get("client_name") or payload.get("employee_name") or "")
+    steps = _plan(workflow, run_id, payload)
+    timestamp = now_iso()
+
+    try:
+        with db.transaction() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO runs
+                    (id, workflow, workflow_version, event_key, status,
+                     payload_json, subject_ref, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                ON CONFLICT (event_key) DO NOTHING
+                """,
+                (
+                    run_id,
+                    workflow.name,
+                    workflow.version,
+                    key,
+                    canonical_json(payload),
+                    subject,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            # Zero rows means a concurrent delivery won the race. The database
+            # settles it, so there is no window where two runs exist.
+            if cursor.rowcount == 0:
+                raise _Duplicate()
+
+            conn.executemany(
+                """
+                INSERT INTO steps
+                    (id, run_id, step_key, position, adapter, action,
+                     depends_on_json, when_expr, status, max_attempts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                steps,
+            )
+    except _Duplicate:
+        row = db.query_one("SELECT id FROM runs WHERE event_key = ?", (key,))
+        return row["id"], True
+
+    return run_id, False
+
+
+class _Duplicate(Exception):
+    """Internal: signals the ON CONFLICT path so the transaction unwinds."""
+
+
+def _plan(workflow: Workflow, run_id: str, payload: dict) -> list[tuple]:
+    """Turn a workflow definition into step rows for this particular payload."""
+    context = build_context(payload, step_outputs={})
+    rows: list[tuple] = []
+
+    for position, step in enumerate(workflow.steps):
+        try:
+            should_run = evaluate_condition(step.when, context)
+        except Exception as exc:
+            # `when:` is evaluated here so the full plan is visible before any
+            # vendor is touched. That means it may only reference run inputs and
+            # config — not the outputs of other steps.
+            raise IntakeError(
+                f"step '{step.id}': `when:` could not be evaluated at intake "
+                f"({exc}). Conditions may reference run inputs and config only."
+            ) from exc
+
+        rows.append(
+            (
+                ulid(),
+                run_id,
+                step.id,
+                position,
+                step.adapter,
+                step.action,
+                json.dumps(step.depends_on),
+                step.when,
+                "pending" if should_run else "skipped",
+                step.max_attempts or 5,
+            )
+        )
+
+    return rows
+
+
+def recompute_status(run_id: str) -> str:
+    """Derive run status from its steps.
+
+    `needs_attention` rather than `failed` is deliberate: a run with one dead
+    step and eight successful ones is partially provisioned, and the distinction
+    changes what a human does next (docs/05-reliability.md).
+    """
+    rows = db.query("SELECT status, COUNT(*) AS n FROM steps WHERE run_id = ? GROUP BY status", (run_id,))
+    counts = {row["status"]: row["n"] for row in rows}
+
+    settled = not (counts.get("running") or counts.get("pending"))
+
+    if counts.get("failed"):
+        status = "needs_attention"
+    elif not settled:
+        status = "running"
+    else:
+        status = "succeeded"
+
+    # A failed step leaves its dependents `pending` forever — correctly so, since
+    # replaying the failure should let them proceed. The run is therefore not
+    # complete just because it needs attention.
+    completed = now_iso() if settled else None
+    db.execute(
+        """
+        UPDATE runs
+           SET status = ?, updated_at = ?, completed_at = COALESCE(?, completed_at)
+         WHERE id = ?
+        """,
+        (status, now_iso(), completed, run_id),
+    )
+    return status

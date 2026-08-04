@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status, tile, bar %}
+{% block title %}Mise — runs{% endblock %}
+
+{% block content %}
+{% set runs_total = metrics.runs_total %}
+
+<section class="tiles">
+  {{ tile('runs succeeded', runs_total.get('succeeded', 0), 'no step left failed') }}
+  {{ tile('need attention', runs_total.get('needs_attention', 0),
+          'partially provisioned',
+          'danger' if runs_total.get('needs_attention') else '') }}
+  {{ tile('in flight', (runs_total.get('running', 0) + runs_total.get('pending', 0)),
+          'steps still executing') }}
+  {{ tile('steps retrying', metrics.steps_retrying, 'parked on backoff',
+          'warn' if metrics.steps_retrying else '') }}
+  {{ tile('open dead letters', metrics.dead_letters_open, 'exhausted every retry',
+          'danger' if metrics.dead_letters_open else '') }}
+  {{ tile('ledger entries', metrics.remote_refs_total, 'remote objects we own') }}
+  {{ tile('vendor latency', (metrics.adapter_latency_ms.mean or 0) | round | int ~ 'ms',
+          'mean · max ' ~ (metrics.adapter_latency_ms.max or 0) ~ 'ms') }}
+  {{ tile('worker heartbeat', metrics.worker_last_tick_at | ago,
+          'polls for claimable steps',
+          'danger' if not metrics.worker_last_tick_at else '') }}
+</section>
+
+{#
+  Monday is the only vendor with limits worth pre-empting, so it is the only one
+  with a budget bar. The others are counted but not throttled — see app/budget.py.
+#}
+{% set monday = metrics.rate_budget.monday %}
+{% if monday.daily_call_limit %}
+<section class="budget">
+  <span class="budget-label">Monday API budget today</span>
+  {# A full bar here is bad news, not progress, so it is never green. #}
+  {{ bar(monday.calls_today, monday.daily_call_limit, 'calls used',
+         'danger' if monday.daily_calls_remaining < monday.daily_call_limit * 0.1 else 'usage') }}
+  <span class="budget-count">{{ monday.calls_today }} / {{ monday.daily_call_limit }} calls
+    · {{ monday.daily_calls_remaining }} left</span>
+</section>
+{% endif %}
+
+{% if dead_letters %}
+<section class="panel panel-danger">
+  <h2>Dead letters <span class="count">{{ dead_letters | length }}</span></h2>
+  <p class="note">A step that exhausted every retry. Nothing else will happen to
+    it until a person decides what should.</p>
+  <table>
+    <thead><tr><th>Client</th><th>Step</th><th>Reason</th><th>When</th><th></th></tr></thead>
+    <tbody>
+    {% for item in dead_letters %}
+      <tr>
+        <td>{{ item.subject_ref }}</td>
+        <td><code>{{ item.step_key }}</code> <span class="muted">{{ item.adapter }}.{{ item.action }}</span></td>
+        <td class="reason">{{ item.reason }}</td>
+        <td class="muted">{{ item.created_at | ago }}</td>
+        <td><a class="button button-small" href="/runs/{{ item.run_id }}">Inspect</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Runs
+    <span class="filters">
+      <a href="/" class="{{ 'on' if not status_filter }}">all</a>
+      {% for name in ['running', 'needs_attention', 'succeeded'] %}
+        <a href="/?status={{ name }}" class="{{ 'on' if status_filter == name }}">{{ name | humanise }}</a>
+      {% endfor %}
+    </span>
+  </h2>
+
+  {% if not runs %}
+    <p class="empty">No runs yet. <code>make demo</code> sends a signed intake webhook.</p>
+  {% else %}
+  <table class="runs">
+    <thead>
+      <tr><th>Client</th><th>Workflow</th><th>Status</th><th>Progress</th>
+          <th>Skipped</th><th>Took</th><th>Started</th></tr>
+    </thead>
+    <tbody>
+    {% for run in runs %}
+      <tr onclick="location='/runs/{{ run.id }}'" tabindex="0">
+        <td class="subject"><a href="/runs/{{ run.id }}">{{ run.subject_ref or run.id }}</a></td>
+        <td class="muted">{{ run.workflow | humanise }} <span class="version">v{{ run.workflow_version }}</span></td>
+        <td>{{ status(run.status) }}</td>
+        <td class="progress">
+          {{ bar(run.progress.done, run.progress.total) }}
+          <span class="progress-count">{{ run.progress.done }}/{{ run.progress.total }}</span>
+        </td>
+        {# Not a failure and not an omission: the `when:` condition said no. #}
+        <td class="muted" title="steps whose `when:` condition was false at intake">
+          {{ run.steps_skipped or '—' }}</td>
+        <td class="muted">{{ elapsed(run.created_at, run.completed_at) }}</td>
+        <td class="muted">{{ run.created_at | ago }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

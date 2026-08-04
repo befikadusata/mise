@@ -1,0 +1,119 @@
+"""Operator alerting.
+
+Telegram rather than Slack, deliberately: alerting has to work for anyone who
+clones this repo, and a Telegram bot token takes sixty seconds to obtain against
+a Slack workspace plus an app install and a review
+(docs/adr/0007-open-source-stack.md). Slack is still where the *provisioning*
+happens — it just isn't where the pager lives.
+
+With no token configured the driver falls back to logging, so the failure demo
+runs on a clean clone with zero credentials. The durable record of a failure is
+the `dead_letters` row either way; an alert is a notification, not storage.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+import httpx
+
+from .config import get_settings
+
+log = logging.getLogger("mise.notify")
+
+# key -> monotonic timestamp of the last send. In-process because there is one
+# process; the cooldown resets on restart, which is the harmless direction to
+# fail (you get one extra alert, not silence).
+_last_sent: dict[str, float] = {}
+
+
+def reset_cooldowns() -> None:
+    _last_sent.clear()
+
+
+def _suppressed(key: str) -> bool:
+    """True when this exact alert fired recently.
+
+    Deduplicated per (run_id, step_id, error_class): during an incident every
+    run fails the same way, and an alerting system that floods is one people
+    mute — which turns the next real alert into silence.
+    """
+    cooldown = get_settings().notify_cooldown_seconds
+    now = time.monotonic()
+    last = _last_sent.get(key)
+    if last is not None and now - last < cooldown:
+        return True
+    _last_sent[key] = now
+    return False
+
+
+def _compose(
+    *, subject: str, run_id: str, step_key: str, error_class: str, message: str
+) -> str:
+    url = f"{get_settings().public_base_url.rstrip('/')}/api/runs/{run_id}"
+    urgency = "AUTH FAILURE" if error_class == "auth" else "Step failed"
+    return "\n".join(
+        [
+            f"Mise — {urgency}",
+            f"Client: {subject or '(unknown)'}",
+            f"Step:   {step_key}",
+            f"Class:  {error_class}",
+            f"Error:  {message[:300]}",
+            "",
+            url,
+        ]
+    )
+
+
+async def alert(
+    *,
+    run_id: str,
+    step_id: str,
+    step_key: str,
+    subject: str,
+    error_class: str,
+    message: str,
+) -> str:
+    """Send an operator alert. Returns the driver that handled it.
+
+    Never raises: an alerting failure must not take down the worker that was
+    trying to report a problem.
+    """
+    key = f"{run_id}:{step_id}:{error_class}"
+    if _suppressed(key):
+        return "suppressed"
+
+    text = _compose(
+        subject=subject,
+        run_id=run_id,
+        step_key=step_key,
+        error_class=error_class,
+        message=message,
+    )
+    settings = get_settings()
+
+    if settings.notify_driver == "telegram" and settings.telegram_bot_token and settings.telegram_chat_id:
+        try:
+            async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
+                    json={
+                        "chat_id": settings.telegram_chat_id,
+                        "text": text,
+                        # Plain text on purpose: the message interpolates a
+                        # client name, and Telegram's markdown parser rejects
+                        # unbalanced characters. An alert that 400s because a
+                        # restaurant is called "Tony's *Best*" is worse than an
+                        # alert without formatting.
+                        "disable_web_page_preview": True,
+                    },
+                )
+            if response.status_code < 400:
+                return "telegram"
+            log.error("telegram alert rejected: %s %s", response.status_code, response.text[:200])
+        except Exception as exc:  # noqa: BLE001 - alerting must never crash the worker
+            log.error("telegram alert failed: %s", exc)
+
+    log.warning("ALERT (no notifier configured)\n%s", text)
+    return "log"
