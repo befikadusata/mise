@@ -174,6 +174,9 @@ tbody tr:last-child td { border-bottom: none; }
 .pill-failed,
 .pill-needs_attention { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .pill-received, .pill-verified { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+/* Neither green nor red: scheduled work and a document sent back are both
+   states where the correct next move is to wait, not to worry. */
+.pill-waiting, .pill-rejected { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 
 .bar {
   display: inline-block; height: 6px; width: 110px; vertical-align: middle;
@@ -312,9 +315,24 @@ pre {
 
 .tracker h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .documents { list-style: none; padding: 0; }
-.documents li { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.documents li { display: flex; align-items: center; gap: 10px; padding: 7px 0; flex-wrap: wrap; }
 .doc-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
+.doc-received .doc-dot, .doc-verified .doc-dot { background: var(--ok); }
+.doc-label { flex: 1; min-width: 180px; }
+.doc-state { font-size: 12px; color: var(--muted); }
+/* The reason a document came back gets its own line and the full width: it is
+   the only thing on this page that tells someone what to do differently. */
+.doc-note { flex-basis: 100%; order: 3; font-size: 13px; color: var(--warn); }
+.documents form { display: flex; align-items: center; gap: 8px; }
+.documents input[type=file] { font: inherit; font-size: 12px; max-width: 210px; }
 .all-clear { color: var(--ok); }
+
+/* Operator-side document review. Name and reason inline with the buttons —
+   the sign-off is one gesture, not a modal. */
+.doc-review { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.doc-review .text-input { width: 120px; }
+.documents-table td { vertical-align: top; }
+.documents-table .note { margin: 2px 0 0; }
 .tracker-foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .demo-note { font-size: 12px; color: var(--muted); }
 

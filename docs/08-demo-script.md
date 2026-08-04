@@ -1,6 +1,6 @@
 # 08 — Demo script
 
-A six-minute walkthrough, in the order that makes the argument. Written as a
+A seven-minute walkthrough, in the order that makes the argument. Written as a
 recording script, and equally usable as a self-guided tour of the live link.
 
 The ordering is the point: **the failure path comes before the happy path.**
@@ -26,8 +26,9 @@ export MOCK_URL=http://localhost:8081
 ## 0:00 — What it is (30s)
 
 > Mise runs the two workflows a hospitality marketing agency repeats most:
-> onboarding a client, and the monthly performance report an account manager
-> writes by hand. It is one orchestrator running both — a webhook comes in, a
+> onboarding a client and onboarding an employee, plus the monthly performance
+> report an account manager writes by hand. It is one orchestrator running all
+> three — a webhook comes in, a
 > durable run is created, steps execute against real HTTP APIs, and anything
 > that exhausts its retries lands in a dead-letter queue with an alert and a
 > one-click replay.
@@ -46,10 +47,11 @@ make demo
 
 Open the run. **Point at the skipped steps first.**
 
-> This client bought 3 of the 12 service lines, so there are 18 step rows: 9
-> that ran and 9 recorded as `skipped`, each showing the `when:` condition that
-> skipped it. "Why was there no Google Ads task?" should be answerable from the
-> run, not from someone's memory.
+> This client bought 3 of the 12 service lines, so there are 21 step rows: 9
+> that ran, 9 recorded as `skipped` — each showing the `when:` condition that
+> skipped it — and 3 document reminders sitting on the calendar. "Why was there
+> no Google Ads task?" should be answerable from the run, not from someone's
+> memory.
 
 Then open a step's attempt inspector.
 
@@ -137,7 +139,43 @@ Open the report page. Draft on the left, the metrics it was given on the right.
 > Approving without seeing the inputs would be approving the model's honesty,
 > which is not something anyone can assess by reading fluent prose.
 
-## 5:30 — The part that generalises (30s)
+## 5:30 — A different workflow, the same engine (60s)
+
+```bash
+make demo-employee
+make demo-contractor
+```
+
+Open the two runs side by side.
+
+> Same orchestrator, different domain. This one varies on employment type rather
+> than purchased services — and the variation decides tax forms. The contractor's
+> equipment, payroll and buddy steps are `skipped`, and their checklist asks for
+> a W-9 where the employee's asks for an I-9 and a W-4. Getting that backwards is
+> not a cosmetic bug; it is a paperwork error with an accountant on the other end.
+>
+> The file that does this is 220 lines of YAML, half of them comments, and it
+> needed no code. It was
+> written after the engine was finished, and a test asserts that every adapter
+> and action it uses was already reachable from client onboarding — so the claim
+> cannot quietly stop being true.
+
+Then the chase, on the client run:
+
+> Documents are collected, not just listed. The client uploads from their own
+> page, the file goes into their Drive folder — Mise keeps the reference, never
+> the bytes — and a person verifies it or sends it back with a reason the client
+> sees.
+>
+> The D+2/D+5/D+9 reminders are **steps**, scheduled at intake. They retry,
+> dead-letter, alert and replay like everything else, and each one checks what is
+> still outstanding when it runs — so a client who sent everything on day one is
+> never chased, and the run records that they weren't. Here a day is worth a
+> second, so all nine days already happened while we were talking. Day 9
+> escalates to the account team, because nine days of unanswered reminders is not
+> a nudge problem.
+
+## 6:30 — The part that generalises (30s)
 
 > The report generator is a **workflow on the same orchestrator**, not a second
 > pipeline — three steps: deterministic gate, model, deterministic check. It
@@ -171,9 +209,10 @@ make report
 make verify-deploy MISE_URL=https://<the-link>
 ```
 
-18 checks: it is awake and the worker is ticking, demo data seeded for last
+25 checks: it is awake and the worker is ticking, demo data seeded for last
 month, the mock APIs answer over the mount, a signed webhook settles green, a
-report generates and passes validation, the refusal still refuses, and
-`/metrics` answers. It also warns — rather than fails — when the draft came
+document uploads into Drive and the chase starts, a contractor's run skips the
+right steps and asks for the right tax form, a report generates and passes
+validation, the refusal still refuses, and `/metrics` answers. It also warns — rather than fails — when the draft came
 from a template instead of a language model, which is the state a deployment
 lands in when nobody set `LLM_API_KEY`.

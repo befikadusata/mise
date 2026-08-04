@@ -12,6 +12,7 @@ out of bounds here (docs/04-integrations.md#google-drive).
 
 from __future__ import annotations
 
+import json as jsonlib
 import logging
 
 from .base import Result, VendorClient
@@ -19,6 +20,10 @@ from .base import Result, VendorClient
 log = logging.getLogger("mise.adapters.drive")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
+
+# Fixed rather than random: a boundary only has to not occur in the body, and a
+# constant one makes the recorded request reproducible in a bug report.
+_BOUNDARY = "mise-upload-boundary"
 
 # Required on every call so the same code works against My Drive and Shared
 # Drives without branching.
@@ -93,8 +98,13 @@ async def _ensure_folder(
     return await _create_folder(client, name, parent), False
 
 
-async def create_client_folder(inputs: dict, ctx) -> Result:
-    """Create the client folder and its standard subfolder structure."""
+async def create_folder(inputs: dict, ctx) -> Result:
+    """Create a folder and its standard subfolder structure.
+
+    Used by both workflows: a client folder and a personnel folder differ only
+    in the names they are given, which is the whole argument for keeping this
+    generic and letting the YAML say what it is for.
+    """
     client = _client()
     root, adopted = await _ensure_folder(client, inputs["name"], inputs.get("parent_id"))
 
@@ -119,6 +129,61 @@ async def create_client_folder(inputs: dict, ctx) -> Result:
     )
 
 
+async def upload_file(inputs: dict, ctx) -> Result:
+    """Upload one file into a folder — Drive's multipart upload, in one call.
+
+    Not a workflow step: this runs synchronously from the document upload
+    endpoint, because the person who can re-pick the file is standing in front
+    of the page right now (docs/adr/0009-documents-and-scheduled-steps.md). It
+    is an adapter action all the same, so it goes through the same seam, the
+    same classification and the same audit recording as everything else.
+    """
+    client = _client()
+    data: bytes = inputs["content"]
+    metadata = {"name": inputs["name"], "parents": [inputs["folder_id"]]}
+
+    body = await client.request(
+        "POST",
+        "/upload/drive/v3/files",
+        params={**_SHARED_DRIVE_PARAMS, "uploadType": "multipart", "fields": _FIELDS},
+        headers={"Content-Type": f"multipart/related; boundary={_BOUNDARY}"},
+        content=_multipart(metadata, data, inputs.get("content_type", "application/octet-stream")),
+        # The file itself never reaches the attempt row — its name and size do,
+        # which is what you actually need when an upload goes wrong.
+        record={"metadata": metadata, "bytes": len(data), "content_type": inputs.get("content_type")},
+    )
+
+    return Result(
+        output={
+            "file_id": body["id"],
+            "name": body.get("name"),
+            "url": body.get("webViewLink"),
+        },
+        # Deliberately not written to the ledger. Two uploads of the same
+        # document are two real files — the second one is usually the corrected
+        # version, and deduplicating them would silently discard it.
+        calls=client.calls,
+    )
+
+
+def _multipart(metadata: dict, data: bytes, content_type: str) -> bytes:
+    """Drive's `multipart/related` upload body: JSON metadata, then the bytes."""
+    return b"".join(
+        [
+            f"--{_BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+            jsonlib.dumps(metadata).encode(),
+            f"\r\n--{_BOUNDARY}\r\nContent-Type: {content_type}\r\n\r\n".encode(),
+            data,
+            f"\r\n--{_BOUNDARY}--\r\n".encode(),
+        ]
+    )
+
+
 ACTIONS = {
-    "create_client_folder": create_client_folder,
+    "create_folder": create_folder,
+    # The original name, kept as an alias: runs created against it are still
+    # replayable, and the rename was ours to make, not something a deployment
+    # with its own workflow files should have to notice.
+    "create_client_folder": create_folder,
+    "upload_file": upload_file,
 }

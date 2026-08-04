@@ -66,7 +66,7 @@ def test_the_run_list_shows_every_run_with_its_progress(payload):
         (run_id,),
     )["n"]
     assert skipped == 10
-    assert f"0/{18 - skipped}" in page.text
+    assert f"0/{21 - skipped}" in page.text
 
 
 def test_a_hostile_client_name_is_escaped_not_executed(payload):
@@ -228,6 +228,23 @@ def test_a_settled_run_stops_polling(payload):
     assert "not polling" in page
 
 
+def test_a_run_whose_only_open_work_is_scheduled_stops_polling_too(payload):
+    """Three document reminders spread over nine days will change this page —
+    just not within any number of three-second refreshes."""
+    run_id = _run(payload)
+    db.execute(
+        "UPDATE steps SET status = 'succeeded' WHERE run_id = ? AND next_attempt_at IS NULL",
+        (run_id,),
+    )
+
+    page = client.get(f"/runs/{run_id}").text
+    assert "data-poll" not in page
+    assert "data-poll" not in client.get("/").text  # and neither does the run list
+    # The steps are still there and still pending — this is not the page hiding
+    # them, it is the page not spinning for them.
+    assert "remind_documents_d9" in page
+
+
 # ------------------------------------------------------------------ tracker
 
 
@@ -273,8 +290,119 @@ def test_the_client_view_lists_outstanding_required_documents(payload):
     page = client.get(f"/onboarding/{run_id}").text
 
     assert "Signed service agreement" in page       # required and outstanding
-    assert "Logo files" not in page                 # already received
     assert "Available dates for the shoot" in page  # optional, listed separately
+
+    # What has already arrived is shown too, under its own heading. A client who
+    # sent something last week and sees no acknowledgement of it sends it again.
+    before, _, after = page.partition("What we have")
+    assert "Logo files" in after
+    assert "Logo files" not in before
+
+
+def test_a_reminder_step_is_absent_from_the_client_view(payload):
+    """A chase sequence is something we do *to* them. Counting it towards their
+    progress would tell a client who has sent everything that they are
+    two-thirds done and waiting on us."""
+    run_id = _run(payload)
+
+    tracker = client.get(f"/onboarding/{run_id}").text
+    operator = client.get(f"/runs/{run_id}").text
+
+    assert "First document reminder" not in tracker
+    assert "remind_documents_d2" not in tracker
+    assert "remind_documents_d2" in operator  # real work, in the operator's timeline
+
+
+def _document(run_id: str, status: str = "pending") -> str:
+    document_id = ulid()
+    db.execute(
+        "INSERT INTO documents (id, run_id, kind, label, required, status, created_at) "
+        "VALUES (?, ?, 'w4', 'Form W-4', 1, ?, ?)",
+        (document_id, run_id, status, now_iso()),
+    )
+    return document_id
+
+
+def test_uploading_is_a_form_post_that_works_without_javascript(payload, monkeypatch):
+    """The one thing this page asks of the person reading it. If it needs JS to
+    have loaded, it does not work on the connection it will be used on."""
+    from app.adapters import drive
+    from app.adapters.base import Result
+
+    run_id = _run(payload)
+    document_id = _document(run_id)
+    db.execute(
+        "UPDATE steps SET status = 'succeeded', "
+        "output_json = '{\"folder_id\": \"fld_1\"}' "
+        "WHERE run_id = ? AND step_key = 'drive_folder'",
+        (run_id,),
+    )
+
+    async def fake_upload(inputs, ctx):
+        return Result(output={"file_id": "fil_9", "url": "https://drive.example/fil_9"})
+
+    monkeypatch.setattr(drive, "upload_file", fake_upload)
+
+    page = client.get(f"/onboarding/{run_id}").text
+    assert f'action="/onboarding/{run_id}/documents/{document_id}"' in page
+    assert 'enctype="multipart/form-data"' in page
+
+    posted = client.post(
+        f"/onboarding/{run_id}/documents/{document_id}",
+        files={"file": ("w4.pdf", b"%PDF-1.4", "application/pdf")},
+        follow_redirects=False,
+    )
+    # Redirect, not a rendered result: a refresh must not re-send the file.
+    assert posted.status_code == 303
+    assert posted.headers["location"].startswith(f"/onboarding/{run_id}?flash=")
+
+    row = db.query_one("SELECT status, file_ref FROM documents WHERE id = ?", (document_id,))
+    assert row["status"] == "received"
+    assert row["file_ref"] == "fil_9"
+
+
+def test_an_upload_that_cannot_be_stored_returns_the_client_to_their_own_page(payload):
+    """No Drive folder yet, so there is nowhere for the bytes to go. The client
+    must be told — and must not be dropped onto the operator view to find out."""
+    run_id = _run(payload)
+    document_id = _document(run_id)
+
+    posted = client.post(
+        f"/onboarding/{run_id}/documents/{document_id}",
+        files={"file": ("w4.pdf", b"%PDF-1.4", "application/pdf")},
+        follow_redirects=False,
+    )
+
+    assert posted.status_code == 303
+    assert posted.headers["location"].startswith(f"/onboarding/{run_id}?flash=")
+    assert "runs/" not in posted.headers["location"]
+    assert db.query_one("SELECT status FROM documents WHERE id = ?", (document_id,))["status"] == "pending"
+
+
+def test_sending_a_document_back_needs_a_name_and_keeps_it_on_the_list(payload):
+    run_id = _run(payload)
+    document_id = _document(run_id, status="received")
+
+    refused = client.post(
+        f"/documents/{document_id}/review",
+        data={"action": "verify", "reviewer": ""},
+        follow_redirects=False,
+    )
+    assert "reviewer%20name%20is%20required" in refused.headers["location"]
+    assert db.query_one("SELECT status FROM documents WHERE id = ?", (document_id,))["status"] == "received"
+
+    client.post(
+        f"/documents/{document_id}/review",
+        data={"action": "reject", "reviewer": "Sam", "note": "page 2 is unsigned"},
+        follow_redirects=False,
+    )
+    row = db.query_one("SELECT status, review_note, verified_by FROM documents WHERE id = ?", (document_id,))
+    assert row["status"] == "rejected"
+    assert row["verified_by"] == "Sam"
+
+    # And the client is told why, because "rejected" with no reason produces the
+    # same wrong document twice.
+    assert "page 2 is unsigned" in client.get(f"/onboarding/{run_id}").text
 
 
 @pytest.mark.parametrize("path", ["/", "/reports", "/metrics", "/health"])

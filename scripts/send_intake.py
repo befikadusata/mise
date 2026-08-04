@@ -20,6 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -33,6 +34,22 @@ DEFAULT_PAYLOAD = {
     ],
     "primary_contact_email": "tony@tonyspizza.example",
 }
+
+# A new hire, for the workflow that shares the engine and nothing else. A
+# contractor is the more interesting demo — three steps skip, and the tax forms
+# on the checklist change — but full time is the common case, so it is the one
+# `make demo-employee` sends.
+EMPLOYEE_PAYLOAD = {
+    "employee_name": "Rosa Marin",
+    "role": "Video Producer",
+    "department": "video_and_reels",
+    "employment_type": "full_time",
+    "start_date": "2026-09-01",
+    "manager_email": "video@restaurantmediagroup.example",
+    "personal_email": "rosa.marin@example.com",
+}
+
+PRESETS = {"client_onboarding": DEFAULT_PAYLOAD, "employee_onboarding": EMPLOYEE_PAYLOAD}
 
 
 def post(url: str, payload: dict, secret: str, event_id: str) -> tuple[int, str]:
@@ -65,13 +82,31 @@ def main() -> int:
     parser.add_argument("--url", default=os.getenv("MISE_URL", "http://localhost:8080"))
     parser.add_argument("--workflow", default="client_onboarding")
     parser.add_argument("--secret", default=os.getenv("WEBHOOK_SECRET", "dev-secret-change-me"))
-    parser.add_argument("--file", help="JSON payload file; omit for the demo client")
+    parser.add_argument("--file", help="JSON payload file; omit for the demo subject")
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override one field of the preset, e.g. --set employment_type=contractor",
+    )
     parser.add_argument("--event-id", default=None)
     parser.add_argument("--repeat", type=int, default=1, help="concurrent redeliveries")
     args = parser.parse_args()
 
-    payload = json.loads(Path(args.file).read_text()) if args.file else DEFAULT_PAYLOAD
-    event_id = args.event_id or f"demo-{int(time.time())}"
+    if args.file:
+        payload = json.loads(Path(args.file).read_text())
+    else:
+        payload = dict(PRESETS.get(args.workflow, DEFAULT_PAYLOAD))
+    for override in args.set:
+        key, _, value = override.partition("=")
+        payload[key] = value
+    # Namespaced by workflow, and random rather than second-resolution: two
+    # demos fired in the same second are two different submissions, and a
+    # timestamp id would make the second one a *correct* duplicate of the first
+    # — which looks like a broken demo. `--repeat` still shares one id across
+    # its threads, because that is the case it exists to prove.
+    event_id = args.event_id or f"demo-{args.workflow}-{uuid.uuid4().hex[:8]}"
     url = f"{args.url.rstrip('/')}/webhooks/intake/{args.workflow}"
 
     with ThreadPoolExecutor(max_workers=args.repeat) as pool:

@@ -77,6 +77,14 @@ class Settings(BaseSettings):
     # A rate limit doesn't consume an attempt, so it needs its own ceiling.
     retry_max_rate_limit_deferrals: int = 20
 
+    # --- scheduled steps --------------------------------------------------
+    # How long a workflow's `after_days:` day lasts. Real time by default; the
+    # document-chase demo sets it to 1 so D+2/D+5/D+9 lands in nine seconds
+    # instead of nine days. Scaling the clock rather than shortening the
+    # schedule keeps the demo running the production numbers
+    # (docs/adr/0009-documents-and-scheduled-steps.md).
+    schedule_day_seconds: float = 86_400.0
+
     # --- rate budget ------------------------------------------------------
     # Monday's published limits for the plans RMG would be on. Both dimensions
     # matter: complexity points per minute *and* calls per day.

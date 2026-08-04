@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import os
 import re
 import time
@@ -324,7 +325,7 @@ async def drive_create_file(request: Request) -> JSONResponse:
     body = await request.json()
 
     try:
-        await _maybe_fail("drive.create_client_folder")
+        await _maybe_fail("drive.create_folder")
     except Injected as failure:
         return JSONResponse(
             {"error": {"code": int(failure.mode), "message": f"injected {failure.mode}"}},
@@ -460,6 +461,72 @@ def _degrade(text: str, mode: str | None) -> str:
         recommendations = recommendations[:1]
 
     return drafting.assemble(recap, recommendations)
+
+
+@app.post("/drive/upload/drive/v3/files")
+async def drive_upload_file(request: Request) -> JSONResponse:
+    """Drive's multipart upload: a JSON metadata part, then the file bytes.
+
+    The body is parsed rather than waved through. An adapter that sends a
+    malformed `multipart/related` body gets a 400 here for the same reason
+    Google would give it one — a mock that accepts anything proves nothing
+    about the request the real API is going to see.
+    """
+    try:
+        await _maybe_fail("drive.upload_file")
+    except Injected as failure:
+        return JSONResponse(
+            {"error": {"code": int(failure.mode), "message": f"injected {failure.mode}"}},
+            status_code=int(failure.mode) if failure.mode.isdigit() else 500,
+        )
+
+    content_type = request.headers.get("content-type", "")
+    boundary = re.search(r"boundary=([^\s;]+)", content_type)
+    if "multipart/related" not in content_type or not boundary:
+        return JSONResponse(
+            {"error": {"code": 400, "message": "expected multipart/related upload"}},
+            status_code=400,
+        )
+
+    raw = await request.body()
+    parts = raw.split(f"--{boundary.group(1)}".encode())
+    metadata: dict[str, Any] = {}
+    size = 0
+    for part in parts:
+        head, _, payload = part.partition(b"\r\n\r\n")
+        if not payload:
+            continue
+        if b"application/json" in head:
+            try:
+                metadata = json.loads(payload.rsplit(b"\r\n", 1)[0])
+            except ValueError:
+                return JSONResponse(
+                    {"error": {"code": 400, "message": "metadata part is not JSON"}},
+                    status_code=400,
+                )
+        else:
+            size = len(payload.rsplit(b"\r\n", 1)[0])
+
+    if not metadata.get("name"):
+        return JSONResponse(
+            {"error": {"code": 400, "message": "metadata part is missing 'name'"}},
+            status_code=400,
+        )
+
+    file_id = _next_id("fil_")
+    record = {
+        "id": file_id,
+        "name": metadata["name"],
+        "mimeType": metadata.get("mimeType"),
+        "parents": metadata.get("parents", []),
+        # The bytes are counted and discarded. This is a mock vendor, not a
+        # filesystem, and holding uploads in memory would be the one part of it
+        # that could take the process down.
+        "size": size,
+        "webViewLink": f"https://drive.google.com/file/d/{file_id}/view",
+    }
+    STATE["drive_files"][file_id] = record
+    return JSONResponse(record)
 
 
 # Drive's `q` grammar escapes a quote inside a literal as \'. Parsing that

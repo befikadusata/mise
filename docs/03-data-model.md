@@ -41,14 +41,22 @@ One row per workflow execution.
 | `id` | TEXT PK | ULID — sortable, no coordination needed |
 | `workflow` | TEXT | `client_onboarding` \| `employee_onboarding` |
 | `workflow_version` | INTEGER | Pinned at creation; editing a workflow never mutates in-flight runs |
-| `event_key` | TEXT **UNIQUE** | `sha256(source, source_event_id)` — the webhook dedupe guarantee |
-| `status` | TEXT | `pending` \| `running` \| `succeeded` \| `failed` \| `needs_attention` |
+| `event_key` | TEXT **UNIQUE** | `sha256(workflow, source, source_event_id)` — the webhook dedupe guarantee |
+| `status` | TEXT | `pending` \| `running` \| `waiting` \| `succeeded` \| `failed` \| `needs_attention` |
 | `payload_json` | TEXT | The validated intake payload |
 | `subject_ref` | TEXT | Client or employee identifier, for the tracker view |
 | `created_at` / `updated_at` / `completed_at` | TEXT | ISO-8601 UTC |
 
 The unique index on `event_key` is load-bearing: it is what makes webhook
 redelivery a no-op rather than a second onboarding.
+
+`waiting` is `needs_attention`'s argument applied to time. A run whose
+provisioning is green and whose only open steps are document reminders days away
+is neither finished nor in flight, and letting it read `running` for nine days
+would teach an operator to discount the word — which costs them the runs that
+really are stuck ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)). A step
+parked on a retry backoff does *not* count: that run is recovering from an
+error, not waiting on a date.
 
 ### `steps`
 
@@ -63,12 +71,12 @@ before anything executes.
 | `adapter` / `action` | TEXT | e.g. `monday` / `create_item` |
 | `depends_on_json` | TEXT | Array of `step_key` |
 | `status` | TEXT | `pending` \| `running` \| `succeeded` \| `failed` \| `skipped` |
-| `idempotency_key` | TEXT | Deterministic — see [05](05-reliability.md#step-level-idempotency) |
+| `idempotency_key` | TEXT | Deterministic — see [05](05-reliability.md#level-2--step-level-idempotency) |
 | `inputs_json` / `output_json` | TEXT | Rendered inputs; adapter result |
 | `attempt` | INTEGER | 0-based |
 | `max_attempts` | INTEGER | From workflow or adapter default |
 | `rate_limit_deferrals` | INTEGER | Counted separately — see below |
-| `next_attempt_at` | TEXT | Backoff schedule; NULL when ready now |
+| `next_attempt_at` | TEXT | Backoff schedule, *or* a start time set at intake by `after_days:`; NULL when ready now |
 | `claimed_by` / `claimed_at` | TEXT | Worker lease, for crash recovery |
 
 `rate_limit_deferrals` is a second counter rather than a reuse of `attempt`
@@ -77,7 +85,10 @@ would let one throttled minute exhaust a step's entire budget. It still needs
 its own ceiling, or a permanently throttled account produces a step that defers
 forever and alerts nobody.
 
-Index on `(status, next_attempt_at)` — the claim query's only access path.
+Index on `(status, next_attempt_at)` — the claim query's only access path. It is
+also, unchanged, what makes scheduled steps work: a document reminder is a row
+that becomes claimable on a date rather than after a failure, and the worker
+cannot tell the difference ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)).
 
 `skipped` is a first-class status, not an absent row. A step whose `when:`
 condition was false should be visible in the timeline as *deliberately not run*,
@@ -141,17 +152,38 @@ Two details that look incidental and are not:
 | Column | Type | Notes |
 |---|---|---|
 | `id` / `run_id` | | |
-| `kind` | TEXT | `gbp_access`, `w4`, `signed_offer`, `brand_assets`, … |
-| `required` | BOOLEAN | Drives the "N outstanding" count |
+| `kind` | TEXT | `gbp_owner_access`, `w4`, `signed_offer`, `brand_assets`, … |
+| `required` | BOOLEAN | Drives the "N outstanding" count, and what gets chased |
 | `status` | TEXT | `pending` \| `received` \| `verified` \| `rejected` |
-| `file_ref` | TEXT | Drive file ID |
+| `file_ref` / `file_name` / `file_url` | TEXT | Where it went in Drive. Mise never holds the bytes |
 | `verification_json` | TEXT | AI check output — advisory only, never auto-approves |
-| `reminders_sent` | INTEGER | |
+| `reminders_sent` / `reminded_at` | | How many times we have chased this one, and when |
+| `review_note` | TEXT | Why it was sent back. Shown to the client |
 | `received_at` / `verified_at` / `verified_by` | TEXT | Human identity on approval |
 
-`verified_by` is never `system`. The AI verification step flags a document as
-*probably missing a signature block* or *probably the wrong form year*; a person
-still clicks approve. See [06 — AI features](06-ai-features.md#document-verification).
+```
+pending ──upload──> received ──verify──> verified
+   ^                                │
+   └──────────── reject ────────────┘
+```
+
+**`rejected` is not terminal.** A W-4 signed on the wrong line is still a form
+we need, so it returns to the outstanding list and the chase sequence picks it
+up again. A document that is neither in nor being asked for is exactly the
+silent gap this project exists to close — and the reviewer's reason goes to the
+client, because "rejected" with no reason produces the same wrong document
+twice.
+
+**The file lives in Drive, not here.** The upload endpoint streams it through
+the `drive` adapter into the run's own folder and stores only the reference: a
+free host has no disk that survives a deploy, and a second copy of a client's
+signed agreement is a second thing to secure, back up and eventually leak
+([ADR-0009](adr/0009-documents-and-scheduled-steps.md)).
+
+`verified_by` is never `system`, and the code refuses a blank name. The AI
+verification step flags a document as *probably missing a signature block* or
+*probably the wrong form year*; a person still clicks approve. See
+[06 — AI features](06-ai-features.md#3-document-verification-assist).
 
 ## Reporting
 

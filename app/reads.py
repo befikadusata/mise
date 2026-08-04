@@ -14,7 +14,8 @@ from __future__ import annotations
 import difflib
 import json
 
-from . import budget, db, worker
+from . import budget, db, documents, runs, worker
+from .ids import now_iso
 
 
 def _json(value: str | None):
@@ -51,12 +52,20 @@ def run_list(limit: int = 50, status: str | None = None) -> list[dict]:
                (SELECT COUNT(*) FROM steps s WHERE s.run_id = r.id
                  AND s.status = 'skipped') AS steps_skipped,
                (SELECT COUNT(*) FROM steps s WHERE s.run_id = r.id
-                 AND s.status IN ('pending', 'running')) AS steps_open
+                 AND s.status IN ('pending', 'running')) AS steps_open,
+               -- Open steps minus the ones sitting on a future schedule. This
+               -- is what decides whether the page polls: a run whose only
+               -- unfinished work is a reminder nine days out has nothing to
+               -- refresh for, and a free instance should not spend its budget
+               -- re-rendering it every three seconds.
+               (SELECT COUNT(*) FROM steps s WHERE s.run_id = r.id
+                 AND s.status IN ('pending', 'running')
+                 AND NOT ({runs.SCHEDULED_PREDICATE})) AS steps_due
           FROM runs r {clause}
          ORDER BY r.created_at DESC
          LIMIT ?
         """,
-        params,
+        (now_iso(), *params),
     )
     return [_run(row) for row in rows]
 
@@ -238,6 +247,7 @@ def metrics() -> dict:
     return {
         "runs_total": runs_by_status,
         "reports_total": reports_by_status,
+        "documents": documents.summary(),
         "steps_failed_total": steps_failed,
         "steps_retrying": retrying["n"],
         "dead_letters_open": open_dlq["n"],

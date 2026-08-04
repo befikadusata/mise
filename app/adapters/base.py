@@ -105,7 +105,16 @@ class VendorClient:
         json: dict | None = None,
         params: dict | None = None,
         headers: dict | None = None,
+        content: bytes | None = None,
+        record: dict | None = None,
     ) -> Any:
+        """Send one request and record the exchange.
+
+        `content` carries a body that is not JSON — a file upload. When it is
+        used, `record` is what goes in the audit trail *instead of* the body:
+        the attempt inspector is a debugging tool, and a megabyte of
+        base64-mangled PDF in a database row helps nobody and costs everybody.
+        """
         settings = get_settings()
         url = settings.endpoint(self.adapter).rstrip("/") + path
 
@@ -120,14 +129,21 @@ class VendorClient:
             **(headers or {}),
         }
 
-        call = Call(request={"method": method, "url": url, "json": json, "params": params})
+        call = Call(
+            request={
+                "method": method,
+                "url": url,
+                "json": record if record is not None else json,
+                "params": params,
+            }
+        )
         self.calls.append(call)
         started = time.perf_counter()
 
         try:
             async with httpx.AsyncClient(timeout=settings.http_timeout_seconds) as client:
                 response = await client.request(
-                    method, url, json=json, params=params, headers=merged
+                    method, url, json=json, content=content, params=params, headers=merged
                 )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             call.latency_ms = int((time.perf_counter() - started) * 1000)

@@ -8,7 +8,7 @@
 # deliberately not running, is visible before any vendor is touched.
 
 name: client_onboarding
-version: 3
+version: 4
 
 inputs:
   required:
@@ -23,7 +23,7 @@ steps:
   - id: drive_folder
     label: "Client folder in Google Drive"
     adapter: drive
-    action: create_client_folder
+    action: create_folder
     inputs:
       name: "{{ client_name }}"
       subfolders: [Contracts, Brand Assets, Photography, Reports, Ad Creative]
@@ -238,3 +238,56 @@ steps:
     inputs:
       checklist: "{{ document_checklist_for(services) }}"
       remind_on_days: [2, 5, 9]
+
+  # --- the chase ------------------------------------------------------------
+  # Three steps rather than a scheduler. `after_days:` puts them on the calendar
+  # at intake; each one looks at what is *still* outstanding when it runs, so a
+  # client who sent everything on day 1 is never chased, and the run records
+  # that we didn't chase them (docs/adr/0009-documents-and-scheduled-steps.md).
+  #
+  # `internal: true` keeps them off the client's tracker. Being told you are on
+  # step 9 of 12 because nobody has nagged you twice yet is nonsense.
+
+  - id: remind_documents_d2
+    label: "First document reminder"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 2
+    internal: true
+    inputs:
+      to: "{{ primary_contact_email }}"
+      day: 2
+      channel: email
+      template: document_nudge
+
+  - id: remind_documents_d5
+    label: "Second document reminder"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 5
+    internal: true
+    inputs:
+      to: "{{ primary_contact_email }}"
+      day: 5
+      channel: sms
+      template: document_nudge
+
+  - id: remind_documents_d9
+    label: "Final reminder, escalated to the account team"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 9
+    internal: true
+    inputs:
+      to: "{{ primary_contact_email }}"
+      day: 9
+      channel: email
+      template: document_final_notice
+      subject: "{{ client_name }}"
+      # Day 9 is not another message to the client. Nine days of unanswered
+      # reminders is an account problem, and it goes to the people who can pick
+      # up the phone about it.
+      escalate: true

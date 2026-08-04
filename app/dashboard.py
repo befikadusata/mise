@@ -25,14 +25,14 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import db, reads, replay, review, runs, seed, workflows
+from . import db, documents, reads, replay, review, runs, seed, workflows
 from .config import get_settings
+from .ids import now_iso
 
 router = APIRouter(include_in_schema=False)
 
@@ -112,28 +112,68 @@ templates.env.globals.update(elapsed=elapsed)
 # -------------------------------------------------------------- view models
 
 
-def _labels(workflow_name: str) -> dict[str, str]:
-    """Plain-language step names from the workflow definition.
+def _definition(workflow_name: str) -> dict[str, object]:
+    """The workflow's steps by id, for the display-only fields.
 
     Runs pin `workflow_version`, so a run created before a step was renamed may
     reference a step the current file no longer declares. That is a display
-    concern only — an absent label falls back to the step key rather than
+    concern only — an absent entry falls back to the step key rather than
     failing the page.
     """
     try:
         workflow = workflows.get(workflow_name)
     except workflows.WorkflowError:
         return {}
-    return {step.id: step.label for step in workflow.steps if step.label}
+    return {step.id: step for step in workflow.steps}
+
+
+def _labels(workflow_name: str) -> dict[str, str]:
+    """Plain-language step names from the workflow definition."""
+    return {
+        step_id: step.label
+        for step_id, step in _definition(workflow_name).items()
+        if step.label
+    }
+
+
+def _client_visible(steps: list[dict], workflow_name: str) -> list[dict]:
+    """What the client is shown: their steps, not our operations.
+
+    `skipped` steps are absent because a client who didn't buy ads should not
+    see an ads line at all, and `internal:` steps are absent because a chase
+    sequence is something we do *to* them — counting it towards their progress
+    would tell someone who has sent every document that they are two-thirds
+    done, and waiting on us.
+    """
+    definition = _definition(workflow_name)
+    return [
+        step
+        for step in steps
+        if step["status"] != "skipped"
+        and not getattr(definition.get(step["step_key"]), "internal", False)
+    ]
 
 
 def _is_live(detail: dict) -> bool:
     """Whether anything can still change without a human doing something.
 
-    A settled run stops polling. An ops page that reloads a finished run every
-    three seconds forever is how a free-tier instance spends its budget.
+    A settled run stops polling. So does a run whose only unfinished work is a
+    reminder scheduled for next Tuesday — it *will* change, but not within any
+    number of three-second refreshes, and an ops page that reloads a finished
+    run forever is how a free-tier instance spends its budget.
     """
-    return any(step["status"] in ("pending", "running") for step in detail["steps"])
+    now = now_iso()
+    return any(
+        step["status"] in ("pending", "running")
+        and not (
+            step["status"] == "pending"
+            and not step["attempt"]
+            and not step["error_class"]
+            and not step["error_message"]
+            and (step["next_attempt_at"] or "") > now
+        )
+        for step in detail["steps"]
+    )
 
 
 def _progress(run: dict) -> dict:
@@ -170,7 +210,9 @@ def index(request: Request, status: str | None = None):
             metrics=reads.metrics(),
             dead_letters=reads.dead_letters(),
             status_filter=status,
-            live=any(r["steps_open"] for r in runs),
+            # `steps_due`, not `steps_open`: a list whose only unfinished work
+            # is a reminder days away has nothing to refresh for.
+            live=any(r["steps_due"] for r in runs),
         ),
     )
 
@@ -207,9 +249,8 @@ def tracker_page(request: Request, run_id: str):
     if not detail:
         raise HTTPException(404, "onboarding not found")
 
-    labels = _labels(detail["run"]["workflow"])
-    visible = [s for s in detail["steps"] if s["status"] != "skipped"]
-    documents = detail["documents"]
+    visible = _client_visible(detail["steps"], detail["run"]["workflow"])
+    collected = detail["documents"]
 
     return templates.TemplateResponse(
         request,
@@ -218,11 +259,21 @@ def tracker_page(request: Request, run_id: str):
             request,
             run=detail["run"],
             steps=visible,
-            labels=labels,
-            documents=documents,
+            labels=_labels(detail["run"]["workflow"]),
+            documents=collected,
             done=sum(1 for s in visible if s["status"] == "succeeded"),
             total=len(visible),
-            outstanding=[d for d in documents if d["status"] == "pending" and d["required"]],
+            outstanding=[
+                d for d in collected
+                if d["status"] in documents.OUTSTANDING and d["required"]
+            ],
+            # Optional documents are still uploadable — they are just never
+            # chased. A page that lists something it gives you no way to send
+            # is a page that generates an email instead.
+            optional=[
+                d for d in collected
+                if d["status"] in documents.OUTSTANDING and not d["required"]
+            ],
             live=_is_live(detail),
             client_facing=True,
         ),
@@ -279,18 +330,24 @@ def report_page(request: Request, report_id: str):
 
 
 async def _form(request: Request) -> dict[str, str]:
-    """Parse an `application/x-www-form-urlencoded` body.
+    """Read a submitted form.
 
-    Starlette's `request.form()` asserts on `python-multipart` even for
-    urlencoded bodies, and one textarea is not worth a dependency — this is what
-    that dependency would do for this form.
+    This used to hand-parse the urlencoded body, because Starlette asserts on
+    `python-multipart` and one textarea was not worth a dependency. Document
+    upload is: a file input has no urlencoded equivalent, and hand-rolling a
+    multipart parser to avoid the standard one would be the wrong kind of
+    frugal. With the dependency present, `request.form()` reads both.
     """
-    body = (await request.body()).decode("utf-8", "replace")
-    return {key: values[0] for key, values in parse_qs(body, keep_blank_values=True).items()}
+    return {key: value for key, value in (await request.form()).items() if isinstance(value, str)}
 
 
 def _back(run_id: str, message: str) -> RedirectResponse:
     return RedirectResponse(f"/runs/{run_id}?flash={message}", status_code=303)
+
+
+def _tracker(run_id: str, message: str) -> RedirectResponse:
+    """Back to the client's own page — they must never land on the operator view."""
+    return RedirectResponse(f"/onboarding/{run_id}?flash={message}", status_code=303)
 
 
 # `mode` rides in the query string rather than the form body so the app needs no
@@ -317,6 +374,66 @@ def retry_action(step_id: str):
     except replay.ReplayError as exc:
         return _back(run_id["run_id"], f"Retry refused — {exc}")
     return _back(result["run_id"], f"Re-queued {result['step_key']}")
+
+
+# --------------------------------------------------------------- documents
+
+
+@router.post("/onboarding/{run_id}/documents/{document_id}")
+async def upload_action(run_id: str, document_id: str, request: Request):
+    """The client sends us a file.
+
+    Synchronous, unlike everything else here: the run is the right place for
+    work nobody is waiting on, and completely the wrong place for work whose
+    only recovery is the person standing in front of the page re-picking the
+    file. So this either succeeds now or says why now
+    (docs/adr/0009-documents-and-scheduled-steps.md).
+    """
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not getattr(upload, "filename", ""):
+        return _tracker(run_id, "Choose a file first")
+
+    content = await upload.read()
+    if not content:
+        return _tracker(run_id, "That file was empty")
+
+    try:
+        document = await documents.receive(
+            document_id,
+            filename=upload.filename,
+            content=content,
+            content_type=upload.content_type or "application/octet-stream",
+        )
+    except documents.DocumentError as exc:
+        return _tracker(run_id, str(exc))
+
+    return _tracker(run_id, f"Thank you — we have your {document['label'].lower()}")
+
+
+@router.post("/documents/{document_id}/review")
+async def document_review_action(document_id: str, request: Request):
+    """The operator accepts it, or sends it back with a reason."""
+    form = await _form(request)
+    try:
+        document = documents.review(
+            document_id,
+            form.get("action", documents.VERIFY),
+            reviewer=form.get("reviewer", ""),
+            note=form.get("note", ""),
+        )
+    except documents.DocumentError as exc:
+        run = db.query_one("SELECT run_id FROM documents WHERE id = ?", (document_id,))
+        if not run:
+            raise HTTPException(404, "document not found") from exc
+        return _back(run["run_id"], str(exc))
+
+    note = (
+        f"{document['label']} verified"
+        if document["status"] == "verified"
+        else f"{document['label']} sent back — it is on the chase list again"
+    )
+    return _back(document["run_id"], note)
 
 
 @router.post("/reports/generate")

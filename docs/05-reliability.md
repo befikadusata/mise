@@ -27,8 +27,15 @@ So idempotency has to be built, at two levels.
 
 ## Level 1 — Run-level dedupe
 
-`event_key = sha256(source || source_event_id)`, with a **UNIQUE index** on
-`runs.event_key`.
+`event_key = sha256(workflow || source || source_event_id)`, with a **UNIQUE
+index** on `runs.event_key`.
+
+The workflow is in the key because "we have already processed this submission"
+is a claim about a submission *to something*. Leaving it out means a client
+intake and an employee intake that happen to share an event ID collapse into one
+run, and the second is answered with a duplicate response naming a run it has
+nothing to do with. That is not hypothetical — it happened the first time two
+demos were fired in the same second.
 
 ```sql
 INSERT INTO runs (id, event_key, ...) VALUES (?, ?, ...)

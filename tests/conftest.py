@@ -44,3 +44,16 @@ def payload() -> dict:
         "services": ["social_media_management", "food_photography"],
         "primary_contact_email": "tony@tonyspizza.example",
     }
+
+
+@pytest.fixture
+def hire() -> dict:
+    return {
+        "employee_name": "Rosa Marin",
+        "role": "Video Producer",
+        "department": "video_and_reels",
+        "employment_type": "full_time",
+        "start_date": "2026-09-01",
+        "manager_email": "video@restaurantmediagroup.example",
+        "personal_email": "rosa.marin@example.com",
+    }

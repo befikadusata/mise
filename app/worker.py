@@ -39,13 +39,20 @@ WORKER_ID = f"{socket.gethostname()}-{os.getpid()}"
 # dependents should not be held hostage to it.
 _SETTLED = ("succeeded", "skipped")
 
+# Which runs the worker will pick work up from. `waiting` belongs here and its
+# absence was a bug caught by watching a real run: a run whose provisioning is
+# done and whose only remaining steps are scheduled reminders becomes `waiting`,
+# and a claim query that only looked at `pending`/`running` would never come
+# back for it — the reminders would sit on the calendar forever, silently.
+_ACTIVE_RUN_STATES = ("pending", "running", "waiting")
+
 _CLAIM_QUERY = f"""
 SELECT s.*
   FROM steps s
   JOIN runs r ON r.id = s.run_id
  WHERE s.status = 'pending'
    AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ?)
-   AND r.status IN ('pending', 'running')
+   AND r.status IN {_ACTIVE_RUN_STATES}
    AND NOT EXISTS (
          SELECT 1
            FROM json_each(s.depends_on_json) dep

@@ -41,53 +41,115 @@ owners:
 always_invite:
   - accounts@restaurantmediagroup.example
 
-documents:
-  always:
-    - kind: signed_agreement
-      label: Signed service agreement
-      required: true
-    - kind: brand_assets
-      label: Logo files and brand guidelines
-      required: true
-    - kind: menu_current
-      label: Current menu (PDF or images)
-      required: true
+# Who owns the steps that are not tied to a service line. Employee onboarding
+# needs these; client onboarding never does.
+hiring:
+  it_owner: it@restaurantmediagroup.example
+  people_ops: people@restaurantmediagroup.example
+  equipment_owner: ops@restaurantmediagroup.example
 
-  # Only chase a client for access they actually need. The reminder that is not
-  # sent matters as much as the one that is.
-  per_service:
-    google_business_profile:
-      - kind: gbp_owner_access
-        label: Google Business Profile owner access
+# ---------------------------------------------------------------- documents
+#
+# Two groups because there are two workflows, and what you chase a restaurant
+# for has nothing in common with what you chase a new hire for. `always` is the
+# base list; `per_key` is added on top, keyed by whatever that workflow varies
+# on — purchased services for a client, employment type for a hire.
+documents:
+  client:
+    always:
+      - kind: signed_agreement
+        label: Signed service agreement
         required: true
-    listings_management:
-      - kind: gbp_owner_access
-        label: Google Business Profile owner access
+      - kind: brand_assets
+        label: Logo files and brand guidelines
         required: true
-    google_ads:
-      - kind: google_ads_access
-        label: Google Ads account access (customer ID)
+      - kind: menu_current
+        label: Current menu (PDF or images)
         required: true
-    social_media_management:
-      - kind: meta_business_access
-        label: Meta Business Manager partner access
+
+    # Only chase a client for access they actually need. The reminder that is
+    # not sent matters as much as the one that is.
+    per_key:
+      google_business_profile:
+        - kind: gbp_owner_access
+          label: Google Business Profile owner access
+          required: true
+      listings_management:
+        - kind: gbp_owner_access
+          label: Google Business Profile owner access
+          required: true
+      google_ads:
+        - kind: google_ads_access
+          label: Google Ads account access (customer ID)
+          required: true
+      social_media_management:
+        - kind: meta_business_access
+          label: Meta Business Manager partner access
+          required: true
+      sms_and_email_marketing:
+        - kind: contact_list
+          label: Customer contact list with opt-in provenance
+          required: true
+      marketing_automation:
+        - kind: pos_integration_details
+          label: POS / booking platform integration details
+          required: false
+      website_development:
+        - kind: website_admin_access
+          label: Website hosting and admin credentials
+          required: true
+      food_photography:
+        - kind: shoot_availability
+          label: Available dates for the photography session
+          required: false
+
+  employee:
+    always:
+      - kind: signed_offer
+        label: Signed offer letter
         required: true
-    sms_and_email_marketing:
-      - kind: contact_list
-        label: Customer contact list with opt-in provenance
+      - kind: photo_id
+        label: Photo ID for identity verification
         required: true
-    marketing_automation:
-      - kind: pos_integration_details
-        label: POS / booking platform integration details
+      - kind: direct_deposit
+        label: Direct deposit form (voided cheque or bank letter)
+        required: true
+      - kind: emergency_contact
+        label: Emergency contact details
         required: false
-    website_development:
-      - kind: website_admin_access
-        label: Website hosting and admin credentials
-        required: true
-    food_photography:
-      - kind: shoot_availability
-        label: Available dates for the photography session
-        required: false
+
+    # The distinction that makes this worth being data: a contractor must not
+    # be asked for an I-9 or a W-4, and an employee must not be asked for a
+    # W-9. Getting that wrong is not a cosmetic error — it is the kind of
+    # paperwork mistake that ends up in front of an accountant.
+    per_key:
+      full_time:
+        - kind: i9
+          label: Form I-9 (employment eligibility)
+          required: true
+        - kind: w4
+          label: Form W-4 (tax withholding)
+          required: true
+        - kind: handbook_ack
+          label: Employee handbook acknowledgement
+          required: true
+      part_time:
+        - kind: i9
+          label: Form I-9 (employment eligibility)
+          required: true
+        - kind: w4
+          label: Form W-4 (tax withholding)
+          required: true
+        - kind: handbook_ack
+          label: Employee handbook acknowledgement
+          required: true
+      contractor:
+        - kind: w9
+          label: Form W-9 (taxpayer identification)
+          required: true
+        - kind: contractor_agreement
+          label: Countersigned contractor agreement
+          required: true
 
 # ---------------------------------------------------------------- reporting
 #

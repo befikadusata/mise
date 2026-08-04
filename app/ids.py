@@ -52,16 +52,23 @@ def sha256_hex(*parts: str) -> str:
     return digest.hexdigest()
 
 
-def event_key(source: str, source_event_id: str | None, payload: dict) -> str:
+def event_key(workflow: str, source: str, source_event_id: str | None, payload: dict) -> str:
     """The run-level dedupe key.
 
     Falls back to hashing the payload when the source gives us no stable event
     ID — a coarser guarantee, but a genuine duplicate submission of an identical
     form collapsing to one run is the behaviour we want anyway.
+
+    **The workflow is part of the key**, because "we have already processed this
+    submission" is a claim about a submission *to something*. Without it, a
+    client intake and an employee intake that happen to share an event ID
+    collapse into one run, and the second one is reported as a duplicate of a
+    workflow it has nothing to do with — found by running two demos in the same
+    second, which is exactly how it would be found in production.
     """
     if source_event_id:
-        return sha256_hex(source, source_event_id)
-    return sha256_hex(source, canonical_json(payload))
+        return sha256_hex(workflow, source, source_event_id)
+    return sha256_hex(workflow, source, canonical_json(payload))
 
 
 def idempotency_key(run_id: str, step_key: str, rendered_inputs: dict) -> str:

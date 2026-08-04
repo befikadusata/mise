@@ -93,16 +93,28 @@ CREATE TABLE IF NOT EXISTS remote_refs (
 
 -- --------------------------------------------------------------- documents
 
+-- pending -> received -> verified, with `rejected` looping back to outstanding.
+-- `rejected` is not a terminal state: a W-4 signed in the wrong place is still
+-- a document we need, so it goes back on the chase list rather than out of it.
 CREATE TABLE IF NOT EXISTS documents (
     id                 TEXT PRIMARY KEY,
     run_id             TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
     kind               TEXT NOT NULL,
     label              TEXT NOT NULL,
     required           INTEGER NOT NULL DEFAULT 1,
+    -- pending | received | verified | rejected
     status             TEXT NOT NULL DEFAULT 'pending',
+    -- Drive's file ID and link. The bytes are never stored here: Mise holds the
+    -- reference, Drive holds the file (docs/adr/0009-documents-and-scheduled-steps.md).
     file_ref           TEXT,
+    file_name          TEXT,
+    file_url           TEXT,
     verification_json  TEXT,                  -- advisory only, never auto-approves
     reminders_sent     INTEGER NOT NULL DEFAULT 0,
+    reminded_at        TEXT,
+    -- Why a reviewer sent it back. Shown to the client on the tracker, because
+    -- "rejected" with no reason produces the same wrong document twice.
+    review_note        TEXT,
     received_at        TEXT,
     verified_at        TEXT,
     verified_by        TEXT,                  -- never 'system'

@@ -40,20 +40,62 @@
   {% if documents %}
   <h2>What we still need from you</h2>
   {% if outstanding %}
+    {# A plain file input in a plain form. Uploading is the one thing this page
+       asks of the person reading it, so it must not depend on JavaScript
+       having loaded — see docs/adr/0009-documents-and-scheduled-steps.md. #}
     <ul class="documents">
     {% for doc in outstanding %}
-      <li><span class="doc-dot"></span>{{ doc.label }}</li>
+      <li class="doc doc-{{ doc.status }}">
+        <span class="doc-dot"></span>
+        <span class="doc-label">{{ doc.label }}</span>
+        {% if doc.status == 'rejected' %}
+          <span class="doc-note">Sent back: {{ doc.review_note }}. Please send a
+            replacement.</span>
+        {% endif %}
+        <form method="post" enctype="multipart/form-data"
+              action="/onboarding/{{ run.id }}/documents/{{ doc.id }}">
+          <input type="file" name="file" required>
+          <button class="button button-small" type="submit">Send</button>
+        </form>
+      </li>
     {% endfor %}
     </ul>
   {% else %}
     <p class="all-clear">Nothing outstanding — every required document is in. Thank you.</p>
   {% endif %}
 
-  {% set optional = documents | selectattr('status', 'equalto', 'pending')
-                              | rejectattr('required') | list %}
+  {% set received = documents | selectattr('status', 'in', ['received', 'verified']) | list %}
+  {% if received %}
+    <h2>What we have</h2>
+    <ul class="documents">
+    {% for doc in received %}
+      <li class="doc doc-{{ doc.status }}">
+        <span class="doc-dot"></span>
+        <span class="doc-label">{{ doc.label }}</span>
+        <span class="doc-state">
+          {% if doc.status == 'verified' %}checked and filed
+          {% else %}received {{ doc.received_at | ago }} — we'll check it{% endif %}
+        </span>
+      </li>
+    {% endfor %}
+    </ul>
+  {% endif %}
+
   {% if optional %}
-    <p class="note">Optional, whenever you get a chance:
-      {{ optional | map(attribute='label') | join(', ') }}.</p>
+    <h2>Optional, whenever you get a chance</h2>
+    <ul class="documents">
+    {% for doc in optional %}
+      <li class="doc doc-{{ doc.status }}">
+        <span class="doc-dot"></span>
+        <span class="doc-label">{{ doc.label }}</span>
+        <form method="post" enctype="multipart/form-data"
+              action="/onboarding/{{ run.id }}/documents/{{ doc.id }}">
+          <input type="file" name="file" required>
+          <button class="button button-small button-ghost" type="submit">Send</button>
+        </form>
+      </li>
+    {% endfor %}
+    </ul>
   {% endif %}
   {% endif %}
 

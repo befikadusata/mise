@@ -147,14 +147,14 @@ the number lands. None of that was written for the report generator
 
 ```yaml
 name: client_onboarding
-version: 3
+version: 4
 inputs:
   required: [client_name, location, services, primary_contact_email]
 
 steps:
   - id: drive_folder
     adapter: drive
-    action: create_client_folder
+    action: create_folder
     inputs:
       name: "{{ client_name }}"
       subfolders: [Contracts, Brand Assets, Photography, Reports, Ad Creative]
@@ -212,11 +212,30 @@ steps:
     inputs:
       checklist: "{{ document_checklist_for(services) }}"
       remind_on_days: [2, 5, 9]
+
+  - id: remind_documents_d5
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 5          # scheduled at intake; no scheduler involved
+    internal: true         # real work, but not the client's business
+    inputs:
+      to: "{{ primary_contact_email }}"
+      day: 5
 ```
 
-`workflows/employee_onboarding.yaml` uses the same engine with a different step
-list — Workspace account, Slack invite, equipment task, policy acknowledgements,
-and a document checklist of offer letter / I-9 / W-4 / direct deposit.
+`workflows/employee_onboarding.yaml` runs on the same engine with a genuinely
+different step list — Workspace account, equipment, department tool access,
+payroll enrolment, a per-hire Slack channel, and a paperwork checklist that
+varies on employment type. It was written **after** the engine was finished and
+needed nothing added to it: every adapter and action it uses was already
+reachable from client onboarding, which a test asserts so the claim cannot
+quietly lapse.
+
+The two flows differ where the domains differ. Client onboarding varies on
+purchased services; employee onboarding varies on employment type, and that
+variation decides tax forms — a contractor is never asked for an I-9 or a W-4,
+and their equipment, payroll and buddy steps skip.
 
 Adding a service line to onboarding is a YAML block. That property is the whole
 reason for the indirection; without it this is just a Python script with a
@@ -238,7 +257,17 @@ in YAML and the wrong thing to show a restaurant owner watching their
 onboarding, so the plain-language version is declared next to the step rather
 than reverse-engineered from the id in a template. It is not stored on the step
 row — runs pin `workflow_version`, and a label that changed after the run
-started is a display concern, not a historical fact worth freezing.
+started is a display concern, not a historical fact worth freezing. `internal:`
+is display-only in the same way: it keeps a step off the client's tracker
+without changing anything about how it runs.
+
+`after_days:` is the one field that changes *when* rather than *what*. It sets
+the step's `next_attempt_at` at intake, and the worker's existing claim query
+does the rest — a document reminder is an ordinary step that happens to become
+claimable on Thursday, which is why it retries, dead-letters, alerts and replays
+like every other step ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)).
+`SCHEDULE_DAY_SECONDS` scales what a day is worth, so the demo watches nine days
+pass in nine seconds without a second, shorter schedule to keep in sync.
 
 ## Dashboard
 
@@ -252,6 +281,8 @@ stylesheet, and a 60-line script.
 | `POST /steps/{id}/retry` | Re-queue one step |
 | `POST /runs/{id}/replay?mode=failed\|all` | Re-queue the failed steps, or every step |
 | `GET /onboarding/{run_id}` | Client-facing progress tracker: N of M complete, outstanding documents |
+| `POST /onboarding/{run_id}/documents/{id}` | The client sends us a file. Straight to Drive, synchronously |
+| `POST /documents/{id}/review` | Verify or send back, with a person's name on it |
 | `GET /reports` | Every report and its validation state; every client with metrics on file |
 | `GET /reports/{id}` | The review screen: draft, the metrics it was given, validation flags |
 | `POST /reports/generate` | Request a report for one client and period |

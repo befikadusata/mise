@@ -41,6 +41,12 @@ services:
         value: /srv/data/mise.db
       - key: SEED_DEMO_DATA
         value: "true"
+      # The document chase is scheduled at D+2/D+5/D+9. A reviewer with a link
+      # and ten minutes will never see it at real speed, so a day is worth a
+      # second here — the schedule is the production one, the clock is not
+      # (docs/adr/0009-documents-and-scheduled-steps.md).
+      - key: SCHEDULE_DAY_SECONDS
+        value: "1"
       - key: LOG_LEVEL
         value: INFO
 

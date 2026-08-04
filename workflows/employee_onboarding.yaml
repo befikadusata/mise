@@ -1,0 +1,221 @@
+# Employee onboarding.
+#
+# The claim this file exists to test: adding a **structurally different**
+# workflow is a YAML file, not a code change. Nothing in `app/` knows this
+# workflow exists. It was written against the adapters and actions that client
+# onboarding already used — no new adapter, no new action, no branch in the
+# engine (docs/adr/0001-workflows-as-data.md).
+#
+# It is deliberately not a copy of client onboarding with the nouns swapped:
+#   * it varies on employment type rather than purchased services, and the
+#     variation decides *tax forms* — a contractor asked for a W-4 instead of a
+#     W-9 is a paperwork error with an accountant on the other end of it
+#   * its Monday board comes from a different template
+#   * it has a start date, so its tasks are due relative to that rather than to
+#     intake
+#   * the whole equipment branch simply does not run for a contractor
+
+name: employee_onboarding
+version: 1
+
+inputs:
+  required:
+    - employee_name
+    - role
+    - department
+    - employment_type
+    - start_date
+    - manager_email
+    - personal_email
+
+steps:
+  # --- provisioning ---------------------------------------------------------
+
+  - id: drive_folder
+    label: "Personnel folder in Google Drive"
+    adapter: drive
+    action: create_folder
+    inputs:
+      name: "{{ employee_name }} — {{ role }}"
+      subfolders: [Signed Documents, Payroll, Policies, Equipment]
+
+  - id: monday_board
+    label: "Onboarding board for your first two weeks"
+    adapter: monday
+    action: create_board_from_template
+    inputs:
+      name: "{{ employee_name }} — onboarding"
+      template_id: "{{ config.monday.employee_template_id }}"
+
+  - id: slack_channel
+    label: "Private channel with your manager and people ops"
+    adapter: slack
+    action: create_channel
+    inputs:
+      name: "hire-{{ employee_name | slugify }}"
+      # `owners_for` resolves the department to its owner and always adds the
+      # standing invitees — the same helper client onboarding uses, because
+      # departments and service lines are keyed the same way in config.
+      invite: "{{ ([manager_email] + owners_for([department])) | unique | list }}"
+
+  # --- setup tasks ----------------------------------------------------------
+  # Assigned to the people who actually do them, not to the new hire.
+  #
+  # Due dates count from *intake*, which is the one thing this workflow wanted
+  # and did not get: `due_in_days` is the only date input the Monday adapter
+  # takes, and a hire signed six weeks before their start date gets tasks dated
+  # from the signature. Writing this workflow without touching `app/` was the
+  # point of the exercise, so the start date rides in the item name instead and
+  # `due_on:` is recorded as an adapter input worth adding
+  # (docs/04-integrations.md#monday-com).
+
+  - id: task_accounts
+    label: "Workspace account, email alias, and password manager"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Create Workspace account + email alias for {{ employee_name }}"
+      owner: "{{ config.hiring.it_owner }}"
+      due_in_days: 1
+
+  - id: task_equipment
+    label: "Laptop, monitor, and phone ordered"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    # A contractor uses their own equipment. The step still exists as a row —
+    # "why was nothing ordered?" is answerable from the run.
+    when: "employment_type != 'contractor'"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Order laptop, monitor and phone — start date {{ start_date }}"
+      owner: "{{ config.hiring.equipment_owner }}"
+      due_in_days: 3
+
+  - id: task_department_access
+    label: "Tool access for your team"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Grant {{ department | replace('_', ' ') }} tool access"
+      owner: "{{ owners_for([department]) | first }}"
+      due_in_days: 2
+
+  - id: task_payroll
+    label: "Payroll and benefits enrolment"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "employment_type != 'contractor'"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Enrol {{ employee_name }} in payroll and benefits"
+      owner: "{{ config.hiring.people_ops }}"
+      due_in_days: 5
+
+  - id: task_buddy
+    label: "Onboarding buddy assigned"
+    adapter: monday
+    action: create_item
+    depends_on: [monday_board]
+    when: "employment_type == 'full_time'"
+    inputs:
+      board_id: "{{ steps.monday_board.output.board_id }}"
+      group: onboarding
+      name: "Assign an onboarding buddy + book the week-one 1:1s"
+      owner: "{{ manager_email }}"
+      due_in_days: 2
+
+  # --- the human parts ------------------------------------------------------
+
+  - id: slack_welcome
+    label: "Welcome post in your channel"
+    adapter: slack
+    action: post_message
+    depends_on: [slack_channel, monday_board, drive_folder]
+    inputs:
+      channel: "{{ steps.slack_channel.output.channel_id }}"
+      text: |
+        :wave: *{{ employee_name }}* joins as {{ role }} on {{ start_date }}.
+
+        • Onboarding board: `{{ steps.monday_board.output.board_id }}`
+        • Personnel folder: {{ steps.drive_folder.output.url }}
+        • Team: {{ department | replace('_', ' ') }}
+        • Manager: {{ manager_email }}
+
+        Paperwork is open — reminders go out on days 2, 5 and 9.
+
+  - id: welcome_sequence
+    label: "Welcome email scheduled"
+    adapter: email
+    action: schedule_sequence
+    inputs:
+      # Their personal address: on day zero the Workspace account is a task
+      # somebody has not done yet, so the work address is the one place this
+      # message is guaranteed not to arrive.
+      to: "{{ personal_email }}"
+      sequence: employee_welcome
+
+  - id: request_documents
+    label: "Paperwork checklist opened"
+    adapter: documents
+    action: open_collection
+    inputs:
+      # Same helper, different half of the config: employment type decides the
+      # tax forms, and a contractor is never asked for an I-9.
+      checklist: "{{ document_checklist_for([employment_type], 'employee') }}"
+      remind_on_days: [2, 5, 9]
+
+  # --- the chase ------------------------------------------------------------
+  # Identical in shape to client onboarding's, which is the point: the chase is
+  # a property of collecting documents, not of who is being collected from.
+
+  - id: remind_documents_d2
+    label: "First paperwork reminder"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 2
+    internal: true
+    inputs:
+      to: "{{ personal_email }}"
+      day: 2
+      channel: email
+      template: paperwork_nudge
+
+  - id: remind_documents_d5
+    label: "Second paperwork reminder"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 5
+    internal: true
+    inputs:
+      to: "{{ personal_email }}"
+      day: 5
+      channel: email
+      template: paperwork_nudge
+
+  - id: remind_documents_d9
+    label: "Final reminder, escalated to people ops"
+    adapter: documents
+    action: send_reminder
+    depends_on: [request_documents]
+    after_days: 9
+    internal: true
+    inputs:
+      to: "{{ personal_email }}"
+      day: 9
+      channel: email
+      template: paperwork_final_notice
+      subject: "{{ employee_name }} ({{ role }})"
+      # Unsigned paperwork on someone's start date is not a nudge problem.
+      escalate: true

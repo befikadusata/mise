@@ -24,7 +24,7 @@ This is not hypothetical. Webhook redelivery, worker crash-and-resume, and manua
 replay all produce retries by design. Mise handles it in three layers:
 
 1. **Ledger check** — `remote_refs` lookup on the step's deterministic
-   idempotency key before the call is made ([05](05-reliability.md#step-level-idempotency)).
+   idempotency key before the call is made ([05](05-reliability.md#level-2--step-level-idempotency)).
 2. **Search-before-create** — for board and item creation, query for an existing
    object matching the natural key first. Covers the case where the process died
    between the vendor call succeeding and the ledger write committing.
@@ -65,6 +65,14 @@ mutation { create_item(board_id: $bid, group_id: $gid, item_name: $name,
 `column_values` is a **JSON-encoded string**, not a GraphQL object — a common
 source of 400s. Column IDs are per-board and must come from config, not from
 hardcoded guesses; see [open question 1](01-problem-and-scope.md#open-questions).
+
+**Known gap: `due_in_days` is the only date input the adapter takes**, and it
+counts from when the step runs. Employee onboarding wants dates relative to the
+*start date* — an offer signed six weeks early currently produces a laptop order
+dated from the signature. The fix is a `due_on:` input alongside it, which is an
+adapter change rather than an engine one; it is recorded here rather than made,
+because `employee_onboarding.yaml` was written to prove that a new workflow
+needs no code at all ([07](07-build-plan.md#milestone-4--employee-onboarding--documents-3h--built-last)).
 
 **Errors:** `ComplexityException` (back off, read `retry_in_seconds`),
 `Minute limit rate exceeded` (honour `Retry-After`), and — importantly — GraphQL
@@ -192,6 +200,21 @@ Three fixes exist. The free-stack constraint rules out the usual one.
 The adapter reads whichever is configured and fails loudly at boot if neither is,
 rather than at step 2 of a client's onboarding.
 
+### Uploading a collected document
+
+Drive is also where uploaded documents go: the client posts a file to the
+tracker, and Mise streams it into that run's folder and keeps only the file ID
+and link ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)). That is a
+different endpoint from everything else here — `/upload/drive/v3/files` rather
+than `/drive/v3/files` — with `uploadType=multipart` and a `multipart/related`
+body carrying JSON metadata in one part and the bytes in the other. The mock
+parses that body rather than accepting anything, because a mock that waves a
+malformed upload through proves nothing about the request Google will see.
+
+The file itself never reaches `step_attempts`: the recorded request carries the
+metadata and a byte count. An attempt inspector is a debugging tool, and a
+megabyte of base64-mangled PDF in a database row helps nobody.
+
 ### Other limits
 
 - 750 GB/day upload per user across My Drive and all Shared Drives.
@@ -200,6 +223,9 @@ rather than at step 2 of a client's onboarding.
 - Drive **allows duplicate folder names in the same parent** — there is no unique
   constraint to lean on, so folder creation gets the same
   search-before-create treatment as Monday items.
+- Uploads are deliberately **not** in the idempotency ledger. Two uploads of the
+  same document are two real files, and the second one is usually the corrected
+  version — deduplicating them would silently discard it.
 
 ---
 

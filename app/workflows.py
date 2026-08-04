@@ -35,6 +35,19 @@ class Step:
     depends_on: list[str] = field(default_factory=list)
     when: str | None = None
     max_attempts: int | None = None
+    # Don't run this step until N days after intake. A document reminder is a
+    # step like any other — it retries, dead-letters, alerts and replays — and
+    # the only thing it needs that a provisioning step doesn't is a start time
+    # (docs/adr/0009-documents-and-scheduled-steps.md).
+    #
+    # Fractional values are allowed and the unit is scaled by
+    # SCHEDULE_DAY_SECONDS, which is what makes a nine-day chase sequence
+    # demonstrable in nine seconds.
+    after_days: float | None = None
+    # Display-only, like `label`. A reminder is real work and belongs in the
+    # operator's timeline; showing a client "3 of 12 complete" because we have
+    # not yet nagged them twice is nonsense.
+    internal: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +89,8 @@ def _parse(raw: dict, source: str) -> Workflow:
                 depends_on=block.get("depends_on", []) or [],
                 when=block.get("when"),
                 max_attempts=block.get("max_attempts"),
+                after_days=_after_days(block, step_id, source),
+                internal=bool(block.get("internal", False)),
             )
         )
 
@@ -87,6 +102,27 @@ def _parse(raw: dict, source: str) -> Workflow:
         required_inputs=(raw.get("inputs") or {}).get("required", []),
         steps=steps,
     )
+
+
+def _after_days(block: dict, step_id: str, source: str) -> float | None:
+    """Validate `after_days:` at load, because the alternative is silence.
+
+    A string here would sail through as a non-numeric value and only surface
+    when the intake tried to add it to a timestamp — at which point the run has
+    already been created and the reminder is simply never scheduled.
+    """
+    raw = block.get("after_days")
+    if raw is None:
+        return None
+    try:
+        days = float(raw)
+    except (TypeError, ValueError):
+        raise WorkflowError(
+            f"{source}: step '{step_id}' has a non-numeric after_days ({raw!r})"
+        ) from None
+    if days < 0:
+        raise WorkflowError(f"{source}: step '{step_id}' has a negative after_days")
+    return days
 
 
 def _validate_dag(steps: list[Step], source: str) -> None:

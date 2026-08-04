@@ -125,6 +125,40 @@ async def degraded(*, client_name: str, reason: str) -> str:
     )
 
 
+async def chase(
+    *,
+    run_id: str,
+    subject: str,
+    day,
+    documents: list[str],
+    url: str,
+) -> str:
+    """The last document reminder, escalated to whoever owns the account.
+
+    Sent to the operator, not the client: by the time a week and a half of
+    automated nudges has failed, another automated nudge is not the thing that
+    is missing. Someone has to pick up the phone, and they can only do that if
+    they know.
+
+    Deduplicated per (run, day) so a replayed run does not re-page anyone.
+    """
+    if _suppressed(f"chase:{run_id}:{day}"):
+        return "suppressed"
+
+    return await _deliver(
+        "\n".join(
+            [
+                f"Mise — documents still outstanding after {day} days",
+                f"Subject: {subject or '(unknown)'}",
+                f"Waiting on: {', '.join(documents[:8])}",
+                "",
+                "Automated reminders have run out. This one needs a person.",
+                url,
+            ]
+        )
+    )
+
+
 async def review_ready(
     *,
     report_id: str,

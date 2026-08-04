@@ -12,6 +12,15 @@
           'danger' if runs_total.get('needs_attention') else '') }}
   {{ tile('in flight', (runs_total.get('running', 0) + runs_total.get('pending', 0)),
           'steps still executing') }}
+  {#
+    A waiting run is not a stuck one: everything that could run has, and what is
+    left is on the calendar. Given its own tile so it never inflates "in flight",
+    which is the number an operator scans for trouble.
+  #}
+  {{ tile('waiting on the clock', runs_total.get('waiting', 0), 'reminders scheduled') }}
+  {{ tile('documents outstanding', metrics.documents.outstanding,
+          metrics.documents.received ~ ' waiting for a human check',
+          'warn' if metrics.documents.received else '') }}
   {{ tile('steps retrying', metrics.steps_retrying, 'parked on backoff',
           'warn' if metrics.steps_retrying else '') }}
   {{ tile('open dead letters', metrics.dead_letters_open, 'exhausted every retry',
@@ -91,7 +100,7 @@
   <h2>Runs
     <span class="filters">
       <a href="/" class="{{ 'on' if not status_filter }}">all</a>
-      {% for name in ['running', 'needs_attention', 'succeeded'] %}
+      {% for name in ['running', 'waiting', 'needs_attention', 'succeeded'] %}
         <a href="/?status={{ name }}" class="{{ 'on' if status_filter == name }}">{{ name | humanise }}</a>
       {% endfor %}
     </span>

@@ -42,17 +42,52 @@ webhook five times concurrently and prove one board exists.
 **Demoable:** the whole system is now legible to someone who isn't reading the
 code — which is the actual point of a dashboard.
 
-## Milestone 4 — Employee onboarding + documents (~3h) — **deferred**
+## Milestone 4 — Employee onboarding + documents (~3h) — **built, last**
 
-Taken after milestone 5 rather than before it. See
-[If time runs short](#if-time-runs-short) for why.
+Taken after milestones 5 and 6 rather than before them. See
+[If time runs short](#if-time-runs-short) for why it was cut first and what
+changed.
 
 - `employee_onboarding.yaml` on the same engine. Proves the engine is an engine.
 - Document collection: checklist per workflow, upload endpoint, status
   transitions, scheduled reminders at D+2/D+5/D+9.
 
-**Demoable:** two structurally different workflows, one orchestrator, zero
-duplicated logic.
+Three things are worth knowing about how it came out, all recorded in
+[ADR-0009](adr/0009-documents-and-scheduled-steps.md):
+
+**The second workflow needed no code at all.** `employee_onboarding.yaml` uses
+only adapters and actions client onboarding already used — a test asserts that,
+so the claim cannot quietly stop being true. It varies on employment type rather
+than purchased services, and the variation decides *tax forms*: a contractor is
+never asked for an I-9 or a W-4, and three of its steps skip. The one thing the
+workflow wanted and did not get was due dates relative to the start date, which
+is an adapter input (`due_on:`) rather than an engine change — writing this
+without touching `app/` was the point, so it is recorded rather than smuggled in.
+
+**Reminders are steps, not a scheduler.** `after_days:` sets `next_attempt_at`
+at intake and the existing claim query does the rest, so a chase inherits retry,
+dead-lettering, alerting, the attempt inspector and replay. Each reminder reads
+the outstanding list when it runs, so a client who sent everything on day 1 is
+never chased — and the run records the reminder that *wasn't* sent, which is the
+version of the feature somebody can be asked about later.
+
+**A run waiting on a date is not a run in flight.** Nine days of `running`
+teaches an operator to discount the word. Runs whose only open steps are
+scheduled report `waiting` — and introducing that status stranded every reminder
+until the worker's claim query learned about it, which a live run caught and a
+test is now named after.
+
+**Demoable:**
+
+```bash
+make demo-employee     # the second workflow, same engine
+make demo-contractor   # 3 steps skip; a W-9 replaces the I-9 and W-4
+make documents         # what every open collection is still waiting for
+```
+
+Locally and on the hosted demo a day is worth a second, so D+2/D+5/D+9 plays out
+in nine seconds — the production schedule on a compressed clock, not a second
+schedule.
 
 ## Milestone 5 — AI report generator (~4h) — **built**
 
@@ -126,7 +161,7 @@ rather than model judgement, and that was already the argument.
 **Demoable:**
 
 ```bash
-make verify-deploy MISE_URL=https://<the-link>   # 18 checks against the live instance
+make verify-deploy MISE_URL=https://<the-link>   # 25 checks against the live instance
 ```
 
 ## If time runs short
@@ -136,13 +171,16 @@ Cut in this order, and say so in the README rather than quietly shipping less:
 1. **Intake normaliser** (AI feature 2) — nice, not load-bearing.
 2. **Document verification assist** (AI feature 3) — same.
 3. **Employee onboarding** — one YAML file; cheap to add later, and its absence
-   doesn't undermine any claim the project makes. **Cut**, for now: milestone 5
-   was taken first because the role is *AI Automation Engineer* and a project
-   with no AI in it was the bigger gap. `monthly_report.yaml` demonstrates the
-   same "second workflow, same engine, zero branching" property that
-   `employee_onboarding.yaml` was there to demonstrate — and it is structurally
-   further from client onboarding than an employee flow would have been.
+   doesn't undermine any claim the project makes. **Cut first, built last.**
+   Milestone 5 was taken ahead of it because the role is *AI Automation
+   Engineer* and a project with no AI in it was the bigger gap, and
+   `monthly_report.yaml` already demonstrated the "second workflow, same engine,
+   zero branching" property. Building it last turned out to be the better test
+   of that claim: the report workflow was designed alongside the engine, while
+   this one was written against a finished, frozen one — and needed nothing
+   added to it.
 4. **Scheduled reminders** — the collection tracking still works without them.
+   Built, in the end, and they cost one field on a step rather than a scheduler.
 
 **Never cut:** idempotency, retry/DLQ, the dashboard's failure view. Those are
 the project. A polished happy path with no failure story is the demo this
@@ -155,10 +193,16 @@ project was specifically designed not to be.
       (or a real local one with `--profile llm`).
 - [x] `make prove-idempotency` passes (14 checks).
 - [x] A deliberately failed step is visible, alerted, and replayable from the UI.
-- [x] Two workflows — client onboarding and the monthly report — run on the same
-      orchestrator with no branching in the engine. (`employee_onboarding.yaml`
-      would be a third; it is deferred, not blocked.)
+- [x] Three workflows — client onboarding, employee onboarding, and the monthly
+      report — run on the same orchestrator with no branching in the engine.
+      `employee_onboarding.yaml` was written last, against a finished engine,
+      and needed no adapter, no action and no code: a test asserts that every
+      step it declares was already reachable from client onboarding.
 - [x] A report generates; a report with missing metrics refuses to, and says which.
+- [x] Documents are collected end to end: a checklist per subject, an upload
+      that lands in Drive rather than on a disk that will not survive a deploy,
+      a human sign-off, and a D+2/D+5/D+9 chase that stops chasing when there is
+      nothing left to chase — and records that it stopped.
 - [x] Real credentials in `.env` switch adapters to live APIs without code
       changes. Verified for real on the `llm` adapter: pointed at
       `api.groq.com` with a deliberately invalid key, it produced a genuine 401

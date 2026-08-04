@@ -18,8 +18,9 @@ def test_run_materialises_every_step(payload):
     assert duplicate is False
 
     rows = db.query("SELECT status FROM steps WHERE run_id = ?", (run_id,))
-    # Every step exists, including the ones deliberately not running.
-    assert len(rows) == 18
+    # Every step exists, including the ones deliberately not running and the
+    # three document reminders that will not run for days.
+    assert len(rows) == 21
 
 
 def test_unpurchased_services_are_skipped_not_absent(payload):

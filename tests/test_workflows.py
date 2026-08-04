@@ -10,7 +10,7 @@ def _definition(**overrides) -> dict:
         "name": "t",
         "version": 1,
         "steps": [
-            {"id": "a", "adapter": "drive", "action": "create_client_folder"},
+            {"id": "a", "adapter": "drive", "action": "create_folder"},
             {"id": "b", "adapter": "monday", "action": "create_item", "depends_on": ["a"]},
         ],
     }

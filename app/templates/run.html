@@ -186,15 +186,54 @@
 {% if documents %}
 <section class="panel">
   <h2>Documents <span class="count">{{ documents | length }}</span></h2>
-  <table>
-    <thead><tr><th>Document</th><th>Required</th><th>Status</th><th>Received</th></tr></thead>
+  <p class="note">
+    The file itself is in Drive; this row is the reference and the sign-off.
+    Verifying is a person's act — <code>verified_by</code> never says
+    <code>system</code>, and rejecting puts the document back on the chase list
+    rather than closing it.
+  </p>
+  <table class="documents-table">
+    <thead>
+      <tr><th>Document</th><th>Status</th><th>Chased</th><th>File</th><th>Sign-off</th></tr>
+    </thead>
     <tbody>
     {% for doc in documents %}
       <tr>
-        <td>{{ doc.label }} <code class="muted">{{ doc.kind }}</code></td>
-        <td class="muted">{{ 'required' if doc.required else 'optional' }}</td>
+        <td>
+          {{ doc.label }} <code class="muted">{{ doc.kind }}</code>
+          {% if not doc.required %}<span class="muted">· optional</span>{% endif %}
+          {% if doc.review_note %}
+            <div class="note">Sent back: {{ doc.review_note }}</div>
+          {% endif %}
+        </td>
         <td>{{ status(doc.status) }}</td>
-        <td class="muted">{{ doc.received_at | ago if doc.received_at else '—' }}</td>
+        <td class="muted" title="reminders sent for this document">
+          {% if doc.reminders_sent %}
+            {{ doc.reminders_sent }}× · last {{ doc.reminded_at | ago }}
+          {% else %}—{% endif %}
+        </td>
+        <td class="muted">
+          {% if doc.file_url %}
+            <a href="{{ doc.file_url }}" rel="noreferrer">{{ doc.file_name or doc.file_ref }}</a>
+            <div class="note">{{ doc.received_at | ago }}</div>
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if doc.status in ('received', 'rejected') %}
+            <form method="post" action="/documents/{{ doc.id }}/review" class="doc-review">
+              <input class="text-input" type="text" name="reviewer" placeholder="your name"
+                     value="{{ doc.verified_by or '' }}" maxlength="120" required>
+              <input class="text-input" type="text" name="note" placeholder="reason, if sending back"
+                     maxlength="500">
+              <button class="button button-small" type="submit" name="action" value="verify">Verify</button>
+              <button class="button button-small button-ghost" type="submit" name="action" value="reject">Send back</button>
+            </form>
+          {% elif doc.status == 'verified' %}
+            <span class="muted">{{ doc.verified_by }} · {{ doc.verified_at | ago }}</span>
+          {% else %}
+            <span class="muted">nothing to check yet</span>
+          {% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>

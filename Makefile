@@ -1,4 +1,5 @@
-.PHONY: help up dash down logs demo demo-duplicate demo-failure prove-idempotency \
+.PHONY: help up dash down logs demo demo-duplicate demo-failure demo-employee \
+        demo-contractor documents prove-idempotency \
         report report-blocked report-hallucination reports \
         reset state runs dlq metrics dev dev-mock hosted verify-deploy test clean
 
@@ -45,6 +46,18 @@ demo-failure:  ## Break a step permanently and watch it dead-letter and alert
 		-d '{"target":"monday.create_item","mode":"graphql_error","times":-1}' >/dev/null
 	@python3 scripts/send_intake.py --url $(MISE_URL)
 	@echo "\nWatch it fail:  make logs   |   inspect it:  $(MISE_URL)  or  make dlq"
+
+demo-employee:  ## Onboard a new hire — the second workflow, same engine
+	python3 scripts/send_intake.py --url $(MISE_URL) --workflow employee_onboarding
+
+demo-contractor:  ## The same hire as a contractor: 3 steps skip, W-9 replaces I-9/W-4
+	python3 scripts/send_intake.py --url $(MISE_URL) --workflow employee_onboarding \
+		--set employment_type=contractor --set employee_name="Dana Okafor"
+
+documents:  ## What every open collection is still waiting for
+	@curl -s $(MISE_URL)/metrics \
+		| python3 -c "import json,sys; d=json.load(sys.stdin)['documents']; \
+		print('outstanding %(outstanding)s · received %(received)s · verified %(verified)s · sent back %(rejected)s' % d)"
 
 prove-idempotency:  ## The scripted proof: 4 routes to a duplicate, 0 duplicates
 	python3 scripts/prove_idempotency.py --url $(MISE_URL) --mock-url $(MOCK_URL)

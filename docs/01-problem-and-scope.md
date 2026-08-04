@@ -71,7 +71,15 @@ that doesn't say no anywhere is a project that hasn't been scoped.
   limitation — see [06 — AI features](06-ai-features.md#the-review-gate).
 - **No multi-tenancy, SSO, or RBAC.** Single agency, trusted internal users,
   shared-secret webhook auth. Building auth infrastructure for an internal tool
-  with a dozen users is the wrong trade.
+  with a dozen users is the wrong trade. The consequence worth stating plainly:
+  the client tracker and its document upload are reachable by anyone holding the
+  run URL. A production deployment sends a signed link in the welcome email;
+  this one does not ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)).
+- **No email or SMS provider.** The welcome sequence and the document chase are
+  materialised as state Mise owns — who to contact, when, with what — and no ESP
+  sends them. The one exception is the day-9 escalation, which goes to the
+  operator channel through the alerting that is already real. Adding an ESP is
+  an adapter, not a redesign.
 - **No custom queue broker.** SQLite plus a polling worker handles this volume by
   three orders of magnitude. See [ADR-0003](adr/0003-sqlite-and-polling-worker.md).
 

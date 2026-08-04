@@ -10,8 +10,10 @@ didn't buy ads" — which requires `skipped` to be a row, not an absent one
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 from . import db, workflows
+from .config import get_settings
 from .ids import canonical_json, event_key, now_iso, ulid
 from .templating import build_context, evaluate_condition
 from .workflows import Workflow
@@ -40,7 +42,7 @@ def create_run(
     if missing:
         raise IntakeError(f"missing required input(s): {', '.join(missing)}")
 
-    key = event_key(source, source_event_id, payload)
+    key = event_key(workflow.name, source, source_event_id, payload)
 
     existing = db.query_one("SELECT id FROM runs WHERE event_key = ?", (key,))
     if existing:
@@ -81,8 +83,9 @@ def create_run(
                 """
                 INSERT INTO steps
                     (id, run_id, step_key, position, adapter, action,
-                     depends_on_json, when_expr, status, max_attempts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     depends_on_json, when_expr, status, max_attempts,
+                     next_attempt_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 steps,
             )
@@ -126,6 +129,34 @@ class _Duplicate(Exception):
     """Internal: signals the ON CONFLICT path so the transaction unwinds."""
 
 
+# A step that has never run, carries no error, and is not claimable until some
+# point in the future: a reminder on the calendar rather than work in progress.
+# The `IS NOT NULL` test comes first on purpose — SQLite would otherwise compare
+# NULL to the timestamp, and the whole predicate would evaluate to NULL, which
+# excludes exactly the ordinary steps this is supposed to leave alone.
+SCHEDULED_PREDICATE = """
+    status = 'pending'
+    AND attempt = 0
+    AND error_class IS NULL
+    AND error_message IS NULL
+    AND next_attempt_at IS NOT NULL
+    AND next_attempt_at > ?
+"""
+
+_DUE_QUERY = f"""
+SELECT COUNT(*) AS n
+  FROM steps
+ WHERE run_id = ?
+   AND status IN ('running', 'pending')
+   AND NOT ({SCHEDULED_PREDICATE})
+"""
+
+
+def _due_steps(run_id: str) -> int:
+    """Open steps that are actually waiting on us rather than on the calendar."""
+    return db.query_one(_DUE_QUERY, (run_id, now_iso()))["n"]
+
+
 def _plan(workflow: Workflow, run_id: str, payload: dict) -> list[tuple]:
     """Turn a workflow definition into step rows for this particular payload."""
     context = build_context(payload, step_outputs={})
@@ -155,10 +186,31 @@ def _plan(workflow: Workflow, run_id: str, payload: dict) -> list[tuple]:
                 step.when,
                 "pending" if should_run else "skipped",
                 step.max_attempts or 5,
+                scheduled_at(step.after_days),
             )
         )
 
     return rows
+
+
+def scheduled_at(after_days: float | None) -> str | None:
+    """When a delayed step becomes claimable, or None for "as soon as ready".
+
+    Measured from intake rather than from the preceding step's completion: "we
+    chase the client on day 2" means two days after they signed up, not two
+    days after whichever Monday call happened to finish last.
+
+    The day is scaled by `schedule_day_seconds` so the nine-day document chase
+    is demonstrable in nine seconds. The scale is the *only* thing the demo
+    changes — the steps, the conditions and the ordering are the production
+    ones.
+    """
+    if after_days is None:
+        return None
+    seconds = after_days * get_settings().schedule_day_seconds
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 def recompute_status(run_id: str) -> str:
@@ -167,6 +219,12 @@ def recompute_status(run_id: str) -> str:
     `needs_attention` rather than `failed` is deliberate: a run with one dead
     step and eight successful ones is partially provisioned, and the distinction
     changes what a human does next (docs/05-reliability.md).
+
+    `waiting` is the same argument applied to time. Every provisioning step of
+    a client onboarding can be green while three document reminders sit on the
+    calendar for the next nine days, and a run that reads `running` for nine
+    days teaches an operator to ignore the word — which costs them the runs that
+    really are stuck.
     """
     rows = db.query("SELECT status, COUNT(*) AS n FROM steps WHERE run_id = ? GROUP BY status", (run_id,))
     counts = {row["status"]: row["n"] for row in rows}
@@ -176,7 +234,10 @@ def recompute_status(run_id: str) -> str:
     if counts.get("failed"):
         status = "needs_attention"
     elif not settled:
-        status = "running"
+        # A step parked on a *backoff* is recovering from an error and the run
+        # is not calmly waiting for anything — it is retrying. Only steps that
+        # have never run and carry no error count as scheduled work.
+        status = "running" if _due_steps(run_id) else "waiting"
     else:
         status = "succeeded"
 

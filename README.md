@@ -36,19 +36,19 @@ Those facts shaped more of this design than the happy path did.
 
 ## Status
 
-**Milestones 1–3, 5 and 6 of 6 built and running.** The design docs were written
+**All six milestones built and running.** The design docs were written
 first on purpose — the role explicitly weights "excellent documentation" and
 "ability to simplify complex processes," and the build plan is the artifact that
 proves the thinking happened before the typing.
 
 | Milestone | State |
 |---|---|
-| 1 — Skeleton: intake → durable run → worker → adapters → mock vendors | **Done.** A signed webhook settles 18 materialised steps in ~1s |
+| 1 — Skeleton: intake → durable run → worker → adapters → mock vendors | **Done.** A signed webhook settles 21 materialised steps in ~1s |
 | 2 — Reliability: ledger, search-before-create, backoff, DLQ, alerts | **Done.** `make prove-idempotency` passes 14 checks |
 | 3 — Dashboard: run timeline, attempt inspector, retry/replay, client tracker | **Done.** Five pages, no build step |
 | 5 — AI report generator: locked prompt, refusal gate, validation, review UI | **Done.** A second workflow on the same engine |
-| 6 — Ship: one-container hosted demo, honest degradation, verifier | **Done.** `make verify-deploy` checks 18 claims against the live link |
-| 4 — Employee onboarding + document collection | Deferred — [why](docs/07-build-plan.md#if-time-runs-short) |
+| 6 — Ship: one-container hosted demo, honest degradation, verifier | **Done.** `make verify-deploy` checks 25 claims against the live link |
+| 4 — Employee onboarding + document collection | **Done, last.** Cut first, built after the rest — [why that order](docs/07-build-plan.md#if-time-runs-short). The third workflow needed no code |
 
 What runs today: HMAC-verified intake with run-level dedupe, workflow YAML
 compiled to a validated step DAG, a concurrent polling worker, live adapters for
@@ -58,8 +58,9 @@ with search-before-create, classification-driven retry with jittered backoff, a
 dead-letter queue with alerting and one-call replay, rate-budget accounting
 against Monday's published limits and the LLM's token window, an operator
 dashboard with a per-attempt request/response inspector, a client-facing progress
-tracker, an AI report generator that refuses to invent numbers and degrades
-visibly when its provider is out, and 152 tests.
+tracker, document collection with uploads that land in Drive and a D+2/D+5/D+9
+chase that runs as scheduled steps, an AI report generator that refuses to invent
+numbers and degrades visibly when its provider is out, and 178 tests.
 
 ## The live demo
 
@@ -86,11 +87,11 @@ container ([ADR-0008](docs/adr/0008-hosted-demo-shape.md)):
 export MISE_URL=https://<the-link>
 export MOCK_URL=$MISE_URL/mock-api
 
-make verify-deploy      # 18 checks against the live instance
+make verify-deploy      # 25 checks against the live instance
 make report-blocked     # yes, the refusal demo runs against the hosted link too
 ```
 
-There is a [six-minute walkthrough script](docs/08-demo-script.md) if you would
+There is a [seven-minute walkthrough script](docs/08-demo-script.md) if you would
 rather read the tour than take it.
 
 | Document | What it covers |
@@ -102,8 +103,8 @@ rather read the tour than take it.
 | [05 — Reliability](docs/05-reliability.md) | Idempotency, retry policy, DLQ, monitoring, replay |
 | [06 — AI features](docs/06-ai-features.md) | The report generator and intake normaliser, with guardrails |
 | [07 — Build plan](docs/07-build-plan.md) | Milestones, scope cuts, and what "done" means |
-| [08 — Demo script](docs/08-demo-script.md) | A six-minute walkthrough, failure path first |
-| [ADRs](docs/adr/) | The eight decisions worth writing down, downsides included |
+| [08 — Demo script](docs/08-demo-script.md) | A seven-minute walkthrough, failure path first |
+| [ADRs](docs/adr/) | The nine decisions worth writing down, downsides included |
 
 ## Running it
 
@@ -115,10 +116,33 @@ make demo                     # sign and POST an intake webhook
 open http://localhost:8080    # watch it settle in the dashboard
 ```
 
-A client who bought 3 of the 12 service lines produces **18 step rows: 9 that
-run and 9 recorded as `skipped`** — because "why was there no Google Ads task?"
-should be answerable from the run itself, not from someone's memory. The
-timeline shows the skipped ones with the `when:` condition that skipped them.
+A client who bought 3 of the 12 service lines produces **21 step rows: 9 that
+run now, 9 recorded as `skipped`, and 3 document reminders on the calendar** —
+because "why was there no Google Ads task?" should be answerable from the run
+itself, not from someone's memory. The timeline shows the skipped ones with the
+`when:` condition that skipped them.
+
+The same engine onboards a new hire, from a YAML file that needed no code:
+
+```bash
+make demo-employee     # Workspace account, equipment, payroll, paperwork
+make demo-contractor   # the same hire as a contractor: 3 steps skip, and the
+                       # checklist swaps the I-9 and W-4 for a W-9
+```
+
+Documents are collected, not just listed. The client uploads from their tracker,
+the file goes to their Drive folder (Mise keeps the reference, never the bytes),
+a person verifies it or sends it back with a reason, and reminders go out at
+D+2/D+5/D+9 — as ordinary workflow steps, so they retry, alert and replay like
+everything else ([ADR-0009](docs/adr/0009-documents-and-scheduled-steps.md)). A
+reminder checks what is still outstanding *when it runs*, so a client who sent
+everything on day one is never chased — and the run records that they weren't.
+Locally a day is worth a second, so the whole nine-day sequence plays out while
+you watch:
+
+```bash
+make documents         # outstanding · received · verified · sent back
+```
 
 Five pages, all server-rendered, no build step:
 
@@ -126,7 +150,7 @@ Five pages, all server-rendered, no build step:
 |---|---|
 | `/` | Run list, health tiles, Monday's API budget, open dead letters |
 | `/runs/{id}` | Step timeline, and **the exact request and response of every vendor call** — credentials already redacted, because they were redacted before the row was written |
-| `/onboarding/{id}` | What the client sees: plain-language progress and the documents still outstanding |
+| `/onboarding/{id}` | What the client sees: plain-language progress, the documents still outstanding, and a plain form to send them |
 | `/reports` | Every monthly recap and what validation made of it |
 | `/reports/{id}` | The review screen: the draft, and the exact numbers it was given, side by side |
 

@@ -29,6 +29,13 @@ services:
       LLM_BASE_URL: "${LLM_BASE_URL:-http://ollama:11434}"
       LLM_MODEL: "${LLM_MODEL:-qwen3:4b}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
+      # A day, for the document chase scheduled at D+2/D+5/D+9. One second
+      # here, because this stack exists to be watched — the reminders fire
+      # nine seconds after intake instead of nine days. The schedule itself is
+      # the production one; only the clock is compressed. A real deployment
+      # sets nothing and gets 86400
+      # (docs/adr/0009-documents-and-scheduled-steps.md).
+      SCHEDULE_DAY_SECONDS: "${SCHEDULE_DAY_SECONDS:-1}"
     volumes:
       - mise-data:/srv/data
     depends_on:

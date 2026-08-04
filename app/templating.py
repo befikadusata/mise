@@ -79,17 +79,23 @@ def _owners_for(services: list[str]) -> list[str]:
     return seen
 
 
-def _document_checklist_for(services: list[str]) -> list[dict]:
-    """Which accesses and files this particular client actually has to supply.
+def _document_checklist_for(keys: list[str], group: str = "client") -> list[dict]:
+    """Which files and accesses this particular subject actually has to supply.
 
-    A client who didn't buy Google Ads should never be chased for Ads access —
-    the reminder that isn't sent is as much a feature as the one that is.
+    `group` selects the half of `config.documents` to read: a client varies on
+    the services they bought, a hire on their employment type. Same shape, same
+    resolution, one declaration site — the alternative was a second helper that
+    would have drifted from this one the first time either changed.
+
+    A client who didn't buy Google Ads should never be chased for Ads access,
+    and a contractor should never be asked for a W-4 — the item that isn't on
+    the list is as much a feature as the one that is.
     """
-    cfg = get_agency_config().get("documents", {})
+    cfg = get_agency_config().get("documents", {}).get(group, {})
     checklist: list[dict] = list(cfg.get("always", []))
-    per_service = cfg.get("per_service", {})
-    for service in services:
-        for doc in per_service.get(service, []):
+    per_key = cfg.get("per_key", {})
+    for key in keys:
+        for doc in per_key.get(key, []):
             if not any(existing["kind"] == doc["kind"] for existing in checklist):
                 checklist.append(doc)
     return checklist
