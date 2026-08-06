@@ -60,7 +60,7 @@ against Monday's published limits and the LLM's token window, an operator
 dashboard with a per-attempt request/response inspector, a client-facing progress
 tracker, document collection with uploads that land in Drive and a D+2/D+5/D+9
 chase that runs as scheduled steps, an AI report generator that refuses to invent
-numbers and degrades visibly when its provider is out, and 178 tests.
+numbers and degrades visibly when its provider is out, and 179 tests.
 
 ## The live demo
 
@@ -184,6 +184,13 @@ Step 2 is a real `kill -9` with vendor calls open, and it submits a *new* run
 rather than replaying the old one — a replay would short-circuit on the ledger
 and make no calls at all, so there would be nothing in flight to interrupt and
 nothing proved.
+
+**CI runs that same proof on every push**, against a real Docker stack with no
+credentials — not just the unit tests. A reliability claim is worth what the last
+run of it proved, and the failure mode this project exists to prevent is exactly
+the one that stays green in a test suite while the real thing regressed. The
+workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml); `make check`
+runs the lint-and-tests half locally.
 
 Break something permanently and watch it dead-letter:
 

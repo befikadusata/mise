@@ -1,7 +1,8 @@
 .PHONY: help up dash down logs demo demo-duplicate demo-failure demo-employee \
         demo-contractor documents prove-idempotency \
         report report-blocked report-hallucination reports \
-        reset state runs dlq metrics dev dev-mock hosted verify-deploy test clean
+        reset state runs dlq metrics dev dev-mock hosted verify-deploy \
+        test lint check clean
 
 # Every target below works against a deployed instance too:
 #
@@ -109,6 +110,11 @@ hosted:  ## Print the env for pointing every target at the deployed instance
 
 test:  ## Run the test suite
 	python3 -m pytest -q
+
+lint:  ## Lint the way CI does
+	python3 -m ruff check .
+
+check: lint test  ## Everything CI runs except the idempotency proof
 
 clean:  ## Remove the local database
 	rm -rf data/
