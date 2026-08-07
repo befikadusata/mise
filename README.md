@@ -1,5 +1,7 @@
 # Mise — Onboarding & Reporting Automation
 
+[![CI](https://github.com/befikadusata/mise/actions/workflows/ci.yml/badge.svg)](https://github.com/befikadusata/mise/actions/workflows/ci.yml)
+
 > *Mise en place* — everything in its place before service starts.
 
 Mise is a small orchestration service that runs the two workflows a hospitality
