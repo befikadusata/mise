@@ -361,7 +361,7 @@ def test_the_failed_provider_exchange_is_still_in_the_audit_trail(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "llm_driver", "openai_compatible")
 
-    async def refuse(client, messages, settings):
+    async def refuse(client, messages, settings, max_tokens):
         error = AdapterError(ErrorClass.AUTH, "HTTP 401: Invalid API Key")
         error.calls = client.calls
         raise error

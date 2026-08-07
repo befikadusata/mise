@@ -26,11 +26,11 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import db, documents, reads, replay, review, runs, seed, workflows
+from . import db, documents, reads, replay, review, runs, seed, verification, workflows
 from .config import get_settings
 from .ids import now_iso
 
@@ -380,7 +380,9 @@ def retry_action(step_id: str):
 
 
 @router.post("/onboarding/{run_id}/documents/{document_id}")
-async def upload_action(run_id: str, document_id: str, request: Request):
+async def upload_action(
+    run_id: str, document_id: str, request: Request, background: BackgroundTasks
+):
     """The client sends us a file.
 
     Synchronous, unlike everything else here: the run is the right place for
@@ -388,6 +390,10 @@ async def upload_action(run_id: str, document_id: str, request: Request):
     only recovery is the person standing in front of the page re-picking the
     file. So this either succeeds now or says why now
     (docs/adr/0009-documents-and-scheduled-steps.md).
+
+    The verification assist is the one part nobody is waiting on, so it goes on
+    the background task and the client gets their confirmation at Drive speed
+    rather than model speed.
     """
     form = await request.form()
     upload = form.get("file")
@@ -408,6 +414,13 @@ async def upload_action(run_id: str, document_id: str, request: Request):
     except documents.DocumentError as exc:
         return _tracker(run_id, str(exc))
 
+    verification.schedule(
+        background,
+        document,
+        filename=upload.filename,
+        content=content,
+        content_type=upload.content_type or "application/octet-stream",
+    )
     return _tracker(run_id, f"Thank you — we have your {document['label'].lower()}")
 
 

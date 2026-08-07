@@ -102,7 +102,7 @@ Let the 14 checks scroll.
 > one, because a replay would short-circuit on the ledger and leave nothing in
 > flight to interrupt.
 
-## 4:00 — The AI feature, and why it is safe (90s)
+## 4:00 — The AI report, and why it is safe (90s)
 
 Run the refusal **first**. It is the better demo.
 
@@ -175,6 +175,41 @@ Then the chase, on the client run:
 > escalates to the account team, because nine days of unanswered reminders is not
 > a nudge problem.
 
+Then, on the employee run:
+
+```bash
+make demo-verify
+```
+
+> Three uploads: a signed form, an unsigned one, and a scan. An AI assist triages
+> each as it lands — the hint differs across all three, and the status does not.
+> Every one is `received`, waiting for a person.
+>
+> The second is the one that pays for the feature: the signature line is blank,
+> and the assist says so the minute it arrives instead of on Friday when somebody
+> opens the folder. The third is the one I would want you to look at hardest —
+> we do not OCR, so the honest answer is *I could not read this*, and that is
+> what it says rather than a confident reading of a PDF nobody parsed.
+>
+> It cannot verify anything. The module makes one write and that write touches
+> one column, so `verified_by` still holds a person's name or nothing at all.
+> And the model's answer goes through a deterministic guard on the way in —
+> unknown keys dropped, values outside the allowed set collapsed to the cautious
+> one, and any sentence claiming a sign-off withheld, with the interception shown
+> on the page rather than only in a log.
+
+If you want to show that guard rather than describe it, make the model overstep:
+
+```bash
+curl -XPOST localhost:8081/_mock/failures \
+     -d '{"target":"llm.check","mode":"overreach","times":1}'
+python3 scripts/upload_document.py
+```
+
+> The model returned `verified: true` and a summary saying it had approved the
+> document. Three keys dropped, the confidence collapsed, the sentence withheld —
+> and the row is exactly as unverified as it was a second ago.
+
 ## 6:30 — The part that generalises (30s)
 
 > The report generator is a **workflow on the same orchestrator**, not a second
@@ -209,10 +244,11 @@ make report
 make verify-deploy MISE_URL=https://<the-link>
 ```
 
-25 checks: it is awake and the worker is ticking, demo data seeded for last
+27 checks: it is awake and the worker is ticking, demo data seeded for last
 month, the mock APIs answer over the mount, a signed webhook settles green, a
-document uploads into Drive and the chase starts, a contractor's run skips the
-right steps and asks for the right tax form, a report generates and passes
+document uploads into Drive and the chase starts, the verification assist
+answers and — the one that matters — verifies nothing, a contractor's run skips
+the right steps and asks for the right tax form, a report generates and passes
 validation, the refusal still refuses, and `/metrics` answers. It also warns — rather than fails — when the draft came
 from a template instead of a language model, which is the state a deployment
 lands in when nobody set `LLM_API_KEY`.

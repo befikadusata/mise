@@ -189,6 +189,20 @@ def upload(url: str, run_id: str, document_id: str) -> bool:
     return stored.get("status") == "received" and bool(stored.get("file_ref"))
 
 
+def wait_for_assist(url: str, run_id: str, document_id: str, timeout: float = 30.0) -> dict:
+    """The assist runs on a background task, so it lands after the upload responds."""
+    deadline = time.time() + timeout
+    assist: dict = {}
+    while time.time() < deadline:
+        for document in call(f"{url}/api/runs/{run_id}").get("documents") or []:
+            if document["id"] == document_id:
+                assist = document.get("assist") or {}
+        if assist and assist.get("state") != "checking":
+            return assist
+        time.sleep(1.0)
+    return assist
+
+
 def wait_for_reminder(url: str, run_id: str, timeout: float = 20.0) -> int:
     """How many reminders have gone out, once the first one has had its chance."""
     deadline = time.time() + timeout
@@ -278,6 +292,25 @@ def main() -> int:
         check(uploaded, "an uploaded file is accepted and stored in Drive",
               f"{target['kind']} → Drive",
               hint="the tracker's upload form posts exactly this")
+
+        # The file above is a PDF, so the honest answer is that we could not
+        # read it — Mise does not OCR. Both branches are a pass: what must never
+        # happen is the row coming back verified by something that is not a
+        # person, and that is what the second check is watching.
+        assist = wait_for_assist(url, accepted["run_id"], target["id"])
+        warn(assist.get("state") == "advised", "the verification assist answered",
+             assist.get("headline", ""),
+             hint=f"state={assist.get('state') or 'never ran'} — "
+                  f"{assist.get('reason', 'the provider may be out of quota')[:60]}")
+
+        row = next(
+            (d for d in call(f"{url}/api/runs/{accepted['run_id']}").get("documents") or []
+             if d["id"] == target["id"]), {}
+        )
+        check(row.get("status") == "received" and not row.get("verified_by"),
+              "the assist verified nothing",
+              f"{target['kind']} is {row.get('status')}, verified_by is empty",
+              hint="a machine has signed a document off — this is the one that matters")
 
         chased = wait_for_reminder(url, accepted["run_id"])
         warn(chased > 0, "the document chase has started", f"{chased} reminder(s) sent",

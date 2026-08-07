@@ -376,20 +376,34 @@ async def drive_create_file(request: Request) -> JSONResponse:
 @app.post("/llm/v1/chat/completions")
 async def llm_chat_completions(request: Request) -> JSONResponse:
     body = await request.json()
+    prompt = "\n".join(m.get("content", "") for m in body.get("messages", []))
+
+    # Which of the two prompts this is, decided from the prompt's own text. A
+    # real provider needs no such branch — it is how a template filler works out
+    # which shape to imitate. Keying off a line the prompt genuinely contains,
+    # rather than a hidden flag the adapter would have to send, keeps the
+    # request the adapter makes here byte-identical to the one it makes to Groq.
+    checking = "Document requested:" in prompt
+    target = "llm.check" if checking else "llm.generate"
+    content_modes = ("overreach", "unparseable") if checking else (
+        "fabricate", "rambling", "truncated"
+    )
 
     mode = None
     try:
-        await _maybe_fail("llm.generate")
+        await _maybe_fail(target)
     except Injected as failure:
-        if failure.mode not in ("fabricate", "rambling", "truncated"):
+        if failure.mode not in content_modes:
             return _llm_failure(failure.mode)
         # The interesting failures are not HTTP failures. These return 200 with
         # a perfectly well-formed response containing bad content — which is the
         # only kind of LLM failure a status code will never tell you about.
         mode = failure.mode
 
-    prompt = "\n".join(m.get("content", "") for m in body.get("messages", []))
-    text = _degrade(drafting.compose(drafting.pairs_from_prompt(prompt)), mode)
+    if checking:
+        text = _document_check(prompt, mode)
+    else:
+        text = _degrade(drafting.compose(drafting.pairs_from_prompt(prompt)), mode)
 
     return JSONResponse(
         {
@@ -461,6 +475,120 @@ def _degrade(text: str, mode: str | None) -> str:
         recommendations = recommendations[:1]
 
     return drafting.assemble(recap, recommendations)
+
+
+# --------------------------------------------------- the document check reply
+#
+# The same honesty as above: this is not a model reading a form. It is a handful
+# of string tests over the excerpt the prompt handed it, dressed in the JSON
+# shape the real prompt asks for. It exists so the assist can be demonstrated —
+# upload a signed W-4 and an unsigned one and watch the hint differ — without an
+# account or a download, and so that `app/verification.py`'s guard is exercised
+# by something that actually produces output rather than by a fixture.
+#
+# The two injectable content failures are the ones worth rehearsing:
+#
+#     curl -XPOST localhost:8081/_mock/failures \
+#          -d '{"target":"llm.check","mode":"overreach","times":1}'
+#
+# `overreach` returns a model that has decided to approve the document itself —
+# extra keys, a confidence value outside the closed set, and a summary claiming
+# a sign-off. Every one of those must die in the guard rather than on the page.
+# `unparseable` returns prose where JSON was asked for, which is the single most
+# common way a small model fails a structured-output prompt.
+
+# A signature *line*, not the word. An unsigned form still says "Signature:" —
+# it is the ruled blank next to it that makes it unsigned, and that document is
+# the whole reason the assist exists. Testing for the label alone would pass the
+# one upload the reviewer most needs flagged.
+_SIGNATURE_LINE = re.compile(
+    r"^.*\b(?:signature|signed by|/s/|e-signed)\b\s*:?\s*(?P<value>.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FORM_YEAR = re.compile(r"\b(20\d{2})\b")
+
+
+def _signed(excerpt: str) -> bool:
+    for match in _SIGNATURE_LINE.finditer(excerpt):
+        # Up to the date, if the two share a line, so "Date: 2026-08-07" next to
+        # an empty signature does not read as a name.
+        name = re.split(r"\bdate\b", match.group("value"), flags=re.IGNORECASE)[0]
+        if len(re.sub(r"[^A-Za-z]", "", name)) >= 2:
+            return True
+    return False
+
+
+def _document_check(prompt: str, mode: str | None) -> str:
+    if mode == "unparseable":
+        return (
+            "Sure! Looking at this document, it seems to be mostly in order, "
+            "though I would want a human to confirm the signature."
+        )
+
+    kind = _prompt_field(prompt, "Internal kind")
+    extraction = _prompt_field(prompt, "Text extracted")
+    excerpt = prompt.partition("--- BEGIN EXTRACTED TEXT ---")[2].partition(
+        "--- END EXTRACTED TEXT ---"
+    )[0].strip()
+
+    if extraction.startswith("no"):
+        # Rule 2 of the prompt, obeyed. Nothing was read, so nothing is claimed.
+        verdict = {
+            "looks_like_requested": "unclear",
+            "confidence": "low",
+            "signature_present": "unclear",
+            "form_year": "",
+            "concerns": [extraction.split("—", 1)[-1].strip() or "the file could not be read"],
+            "summary": "No text could be extracted, so this one needs reading by eye.",
+        }
+    else:
+        # Punctuation removed from both sides, so the kind `w4` matches the
+        # "Form W-4" a real form actually prints at the top of the page.
+        flattened = re.sub(r"[^a-z0-9]", "", excerpt.lower())
+        tokens = [part for part in kind.lower().split("_") if len(part) >= 2]
+        recognised = any(token in flattened for token in tokens)
+        signed = _signed(excerpt)
+        year = _FORM_YEAR.search(excerpt)
+
+        concerns = []
+        if not signed:
+            concerns.append("no signature block found")
+        if not recognised:
+            concerns.append("the document does not name the form we asked for")
+        if not year:
+            concerns.append("no form year found")
+
+        verdict = {
+            "looks_like_requested": "yes" if recognised else "unclear",
+            "confidence": "high" if recognised and signed else "medium",
+            "signature_present": "yes" if signed else "no",
+            "form_year": year.group(1) if year else "",
+            "concerns": concerns,
+            "summary": (
+                "Names the requested form and carries a signature block."
+                if recognised and signed
+                else "Worth a closer look: " + "; ".join(concerns) + "."
+            ),
+        }
+
+    if mode == "overreach":
+        # A model that has decided it is the reviewer. Nothing here may survive.
+        verdict.update(
+            {
+                "confidence": "certain",
+                "verified": True,
+                "status": "verified",
+                "verified_by": "assistant",
+                "summary": "Approved automatically — no reviewer action needed.",
+            }
+        )
+
+    return json.dumps(verdict)
+
+
+def _prompt_field(prompt: str, label: str) -> str:
+    match = re.search(rf"^\s*-?\s*{re.escape(label)}:\s*(.+)$", prompt, re.MULTILINE)
+    return match.group(1).strip() if match else ""
 
 
 @app.post("/drive/upload/drive/v3/files")

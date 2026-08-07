@@ -190,7 +190,9 @@
     The file itself is in Drive; this row is the reference and the sign-off.
     Verifying is a person's act — <code>verified_by</code> never says
     <code>system</code>, and rejecting puts the document back on the chase list
-    rather than closing it.
+    rather than closing it. The <span class="assist-tag">assist</span> line is a
+    triage hint: it can tell you an offer letter arrived unsigned the minute it
+    lands instead of three days later, and it can do nothing else.
   </p>
   <table class="documents-table">
     <thead>
@@ -204,6 +206,35 @@
           {% if not doc.required %}<span class="muted">· optional</span>{% endif %}
           {% if doc.review_note %}
             <div class="note">Sent back: {{ doc.review_note }}</div>
+          {% endif %}
+          {% if doc.assist %}
+            {# Advisory. Phrased so that nothing in it reads as a sign-off, and
+               placed under the document rather than beside the buttons — the
+               reviewer should see the file first and the hint second. #}
+            <div class="assist assist-{{ doc.assist.state }}">
+              <span class="assist-tag">assist</span> {{ doc.assist.headline }}
+              {% if doc.assist.verdict %}
+                <div class="note">
+                  {{ doc.assist.signature }}{% if doc.assist.verdict.form_year %},
+                  form year {{ doc.assist.verdict.form_year }}{% endif %}.
+                  {{ doc.assist.verdict.summary }}
+                </div>
+                {% if doc.assist.verdict.concerns %}
+                  <ul class="assist-concerns">
+                    {% for concern in doc.assist.verdict.concerns %}
+                      <li>{{ concern }}</li>
+                    {% endfor %}
+                  </ul>
+                {% endif %}
+              {% elif doc.assist.reason %}
+                <div class="note">{{ doc.assist.reason }}</div>
+              {% endif %}
+              {% if doc.assist.guard %}
+                <div class="note">
+                  Guard: {{ doc.assist.guard | join('; ') }}.
+                </div>
+              {% endif %}
+            </div>
           {% endif %}
         </td>
         <td>{{ status(doc.status) }}</td>

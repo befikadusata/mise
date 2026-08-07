@@ -161,15 +161,20 @@ rather than model judgement, and that was already the argument.
 **Demoable:**
 
 ```bash
-make verify-deploy MISE_URL=https://<the-link>   # 25 checks against the live instance
+make verify-deploy MISE_URL=https://<the-link>   # 27 checks against the live instance
 ```
 
 ## If time runs short
 
 Cut in this order, and say so in the README rather than quietly shipping less:
 
-1. **Intake normaliser** (AI feature 2) — nice, not load-bearing.
-2. **Document verification assist** (AI feature 3) — same.
+1. **Intake normaliser** (AI feature 2) — nice, not load-bearing. Cut, and it
+   stayed cut: an account manager confirms its output anyway, so nothing this
+   project claims depends on it. The design is in [06](06-ai-features.md#2-intake-normaliser).
+2. **Document verification assist** (AI feature 3) — same, and cut for the same
+   reason. Built afterwards, because the role description asks for document
+   collection *and verification* and collection alone only answers half of it.
+   It cost a prompt, a guard, and one column that was already in the schema.
 3. **Employee onboarding** — one YAML file; cheap to add later, and its absence
    doesn't undermine any claim the project makes. **Cut first, built last.**
    Milestone 5 was taken ahead of it because the role is *AI Automation
@@ -203,6 +208,11 @@ project was specifically designed not to be.
       that lands in Drive rather than on a disk that will not survive a deploy,
       a human sign-off, and a D+2/D+5/D+9 chase that stops chasing when there is
       nothing left to chase — and records that it stopped.
+- [x] Uploads are triaged as they arrive by an AI assist that can flag an
+      unsigned form and cannot sign one off: one advisory column, a
+      deterministic guard over the model's answer, no offline fallback where a
+      guess would be indistinguishable from a reading, and no ability to reach
+      `status` or `verified_by` at all.
 - [x] Real credentials in `.env` switch adapters to live APIs without code
       changes. Verified for real on the `llm` adapter: pointed at
       `api.groq.com` with a deliberately invalid key, it produced a genuine 401

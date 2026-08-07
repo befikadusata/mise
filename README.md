@@ -47,7 +47,7 @@ proves the thinking happened before the typing.
 | 2 — Reliability: ledger, search-before-create, backoff, DLQ, alerts | **Done.** `make prove-idempotency` passes 14 checks |
 | 3 — Dashboard: run timeline, attempt inspector, retry/replay, client tracker | **Done.** Five pages, no build step |
 | 5 — AI report generator: locked prompt, refusal gate, validation, review UI | **Done.** A second workflow on the same engine |
-| 6 — Ship: one-container hosted demo, honest degradation, verifier | **Done.** `make verify-deploy` checks 25 claims against the live link |
+| 6 — Ship: one-container hosted demo, honest degradation, verifier | **Done.** `make verify-deploy` checks 27 claims against the live link |
 | 4 — Employee onboarding + document collection | **Done, last.** Cut first, built after the rest — [why that order](docs/07-build-plan.md#if-time-runs-short). The third workflow needed no code |
 
 What runs today: HMAC-verified intake with run-level dedupe, workflow YAML
@@ -60,7 +60,8 @@ against Monday's published limits and the LLM's token window, an operator
 dashboard with a per-attempt request/response inspector, a client-facing progress
 tracker, document collection with uploads that land in Drive and a D+2/D+5/D+9
 chase that runs as scheduled steps, an AI report generator that refuses to invent
-numbers and degrades visibly when its provider is out, and 179 tests.
+numbers and degrades visibly when its provider is out, an AI verification assist
+that triages each upload without being able to sign one off, and 196 tests.
 
 ## The live demo
 
@@ -87,7 +88,7 @@ container ([ADR-0008](docs/adr/0008-hosted-demo-shape.md)):
 export MISE_URL=https://<the-link>
 export MOCK_URL=$MISE_URL/mock-api
 
-make verify-deploy      # 25 checks against the live instance
+make verify-deploy      # 27 checks against the live instance
 make report-blocked     # yes, the refusal demo runs against the hosted link too
 ```
 
@@ -101,7 +102,7 @@ rather read the tour than take it.
 | [03 — Data model](docs/03-data-model.md) | Schema for runs, steps, attempts, remote refs, documents, metrics |
 | [04 — Integrations](docs/04-integrations.md) | Per-platform API reality: auth, scopes, limits, and the gotchas above |
 | [05 — Reliability](docs/05-reliability.md) | Idempotency, retry policy, DLQ, monitoring, replay |
-| [06 — AI features](docs/06-ai-features.md) | The report generator and intake normaliser, with guardrails |
+| [06 — AI features](docs/06-ai-features.md) | The report generator and the verification assist, their guardrails, and the third feature that was designed and deliberately not built |
 | [07 — Build plan](docs/07-build-plan.md) | Milestones, scope cuts, and what "done" means |
 | [08 — Demo script](docs/08-demo-script.md) | A seven-minute walkthrough, failure path first |
 | [ADRs](docs/adr/) | The nine decisions worth writing down, downsides included |
@@ -143,6 +144,27 @@ you watch:
 ```bash
 make documents         # outstanding · received · verified · sent back
 ```
+
+**An AI assist triages each upload as it arrives** — is this plausibly the form
+we asked for, is it signed, what year is on it — and writes a hint under the
+document on the run page. It cannot verify anything: the module makes one write
+and that write touches one column, so `verified_by` still holds a person's name
+or nothing at all. It runs after the client's upload has already been confirmed,
+so a slow model never becomes a restaurant owner watching a spinner, and its
+answer goes through a deterministic guard that drops unknown keys, collapses
+values outside the allowed set, and withholds any sentence claiming a sign-off —
+showing the reviewer that it did.
+
+```bash
+make demo-verify       # a signed form, an unsigned one, and a scan we can't read
+```
+
+The hint differs across all three. The status does not: every one lands in
+`received`, waiting for a person. There is no offline fallback here, unlike the
+report generator, and [that is deliberate](docs/06-ai-features.md#no-offline-fallback-deliberately)
+— nothing can tell you whether a W-4 is signed without looking at it, so a dead
+provider produces "no automated check ran" rather than a guess wearing the same
+UI.
 
 Five pages, all server-rendered, no build step:
 

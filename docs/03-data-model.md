@@ -156,7 +156,7 @@ Two details that look incidental and are not:
 | `required` | BOOLEAN | Drives the "N outstanding" count, and what gets chased |
 | `status` | TEXT | `pending` \| `received` \| `verified` \| `rejected` |
 | `file_ref` / `file_name` / `file_url` | TEXT | Where it went in Drive. Mise never holds the bytes |
-| `verification_json` | TEXT | AI check output — advisory only, never auto-approves |
+| `verification_json` | TEXT | The assist's triage hint — advisory only, and the only column `app/verification.py` can write |
 | `reminders_sent` / `reminded_at` | | How many times we have chased this one, and when |
 | `review_note` | TEXT | Why it was sent back. Shown to the client |
 | `received_at` / `verified_at` / `verified_by` | TEXT | Human identity on approval |

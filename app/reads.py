@@ -14,7 +14,7 @@ from __future__ import annotations
 import difflib
 import json
 
-from . import budget, db, documents, runs, worker
+from . import budget, db, documents, runs, verification, worker
 from .ids import now_iso
 
 
@@ -101,10 +101,18 @@ def run_detail(run_id: str) -> dict | None:
     return {
         "run": _run(run),
         "steps": [_step(step, by_step) for step in steps],
-        "documents": [dict(doc) for doc in db.query(
+        "documents": [_document(doc) for doc in db.query(
             "SELECT * FROM documents WHERE run_id = ? ORDER BY required DESC, label", (run_id,)
         )],
     }
+
+
+def _document(row) -> dict:
+    document = dict(row)
+    # Decoded here so the template renders a hint rather than parsing one. The
+    # column stays raw JSON on the row for anything reading the table directly.
+    document["assist"] = verification.describe(document.get("verification_json"))
+    return document
 
 
 def _step(row, attempts_by_step: dict[str, list]) -> dict:

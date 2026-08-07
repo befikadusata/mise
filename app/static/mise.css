@@ -333,6 +333,19 @@ pre {
 .doc-review .text-input { width: 120px; }
 .documents-table td { vertical-align: top; }
 .documents-table .note { margin: 2px 0 0; }
+
+/* The verification assist. Deliberately quiet: it is a hint sitting under a
+   document, and anything that looked like a verdict badge would start being
+   read as one. The tag is what carries the "a machine said this" signal. */
+.assist { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 13px; }
+.assist-tag {
+  font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 4px;
+  padding: 1px 5px; margin-right: 4px;
+}
+.assist-checking { color: var(--muted); }
+.assist-unavailable, .assist-unreadable { border-left-color: var(--warn); }
+.assist-concerns { margin: 4px 0 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
 .tracker-foot { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .demo-note { font-size: 12px; color: var(--muted); }
 

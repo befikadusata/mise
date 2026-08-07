@@ -54,18 +54,27 @@ hiring:
 # for has nothing in common with what you chase a new hire for. `always` is the
 # base list; `per_key` is added on top, keyed by whatever that workflow varies
 # on — purchased services for a client, employment type for a hire.
+#
+# `expect:` is what a correct submission looks like, in the words an ops lead
+# would use. It is not shown to the client — it is handed to the verification
+# assist as the thing to compare an upload against (app/verification.py), which
+# is why sharpening one is a config edit and never a deploy. Omitting it is
+# fine; the assist then judges against the label alone.
 documents:
   client:
     always:
       - kind: signed_agreement
         label: Signed service agreement
         required: true
+        expect: the RMG service agreement, countersigned and dated by the client
       - kind: brand_assets
         label: Logo files and brand guidelines
         required: true
+        expect: logo files, or a brand guideline document naming the client
       - kind: menu_current
         label: Current menu (PDF or images)
         required: true
+        expect: the client's current menu, with dishes and prices
 
     # Only chase a client for access they actually need. The reminder that is
     # not sent matters as much as the one that is.
@@ -74,49 +83,61 @@ documents:
         - kind: gbp_owner_access
           label: Google Business Profile owner access
           required: true
+          expect: confirmation that RMG has been granted owner or manager access to the Google Business Profile
       listings_management:
         - kind: gbp_owner_access
           label: Google Business Profile owner access
           required: true
+          expect: confirmation that RMG has been granted owner or manager access to the Google Business Profile
       google_ads:
         - kind: google_ads_access
           label: Google Ads account access (customer ID)
           required: true
+          expect: a Google Ads customer ID, usually written as 123-456-7890
       social_media_management:
         - kind: meta_business_access
           label: Meta Business Manager partner access
           required: true
+          expect: confirmation of partner access in Meta Business Manager
       sms_and_email_marketing:
         - kind: contact_list
           label: Customer contact list with opt-in provenance
           required: true
+          expect: a customer contact list that states how consent to contact was obtained
       marketing_automation:
         - kind: pos_integration_details
           label: POS / booking platform integration details
           required: false
+          expect: the POS or booking platform name and the credentials or API key for it
       website_development:
         - kind: website_admin_access
           label: Website hosting and admin credentials
           required: true
+          expect: hosting and admin credentials, or confirmation an RMG user was added
       food_photography:
         - kind: shoot_availability
           label: Available dates for the photography session
           required: false
+          expect: candidate dates for the photography session
 
   employee:
     always:
       - kind: signed_offer
         label: Signed offer letter
         required: true
+        expect: the RMG offer letter, signed and dated by the new hire
       - kind: photo_id
         label: Photo ID for identity verification
         required: true
+        expect: a government-issued photo ID showing a name and an expiry date
       - kind: direct_deposit
         label: Direct deposit form (voided cheque or bank letter)
         required: true
+        expect: a completed direct deposit form, a voided cheque, or a bank letter with routing and account numbers
       - kind: emergency_contact
         label: Emergency contact details
         required: false
+        expect: a name, a relationship, and a phone number
 
     # The distinction that makes this worth being data: a contractor must not
     # be asked for an I-9 or a W-4, and an employee must not be asked for a
@@ -127,29 +148,37 @@ documents:
         - kind: i9
           label: Form I-9 (employment eligibility)
           required: true
+          expect: IRS/USCIS Form I-9, sections completed and signed by the employee
         - kind: w4
           label: Form W-4 (tax withholding)
           required: true
+          expect: IRS Form W-4 for the current tax year, signed and dated by the employee
         - kind: handbook_ack
           label: Employee handbook acknowledgement
           required: true
+          expect: the handbook acknowledgement page, signed and dated
       part_time:
         - kind: i9
           label: Form I-9 (employment eligibility)
           required: true
+          expect: IRS/USCIS Form I-9, sections completed and signed by the employee
         - kind: w4
           label: Form W-4 (tax withholding)
           required: true
+          expect: IRS Form W-4 for the current tax year, signed and dated by the employee
         - kind: handbook_ack
           label: Employee handbook acknowledgement
           required: true
+          expect: the handbook acknowledgement page, signed and dated
       contractor:
         - kind: w9
           label: Form W-9 (taxpayer identification)
           required: true
+          expect: IRS Form W-9 with a taxpayer identification number, signed and dated
         - kind: contractor_agreement
           label: Countersigned contractor agreement
           required: true
+          expect: the contractor agreement, signed by the contractor and countersigned by RMG
 
 # ---------------------------------------------------------------- reporting
 #

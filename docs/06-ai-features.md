@@ -4,13 +4,17 @@ Three AI surfaces, ordered by how much time they save per unit of risk they add.
 All three run **server-side** through one pluggable `llm` adapter — Ollama
 locally, Groq's free tier when hosted, both at zero cost
 ([ADR-0007](adr/0007-open-source-stack.md)). None of them can send anything to a
-client without a human clicking approve.
+client, or sign anything off, without a human clicking approve.
 
-| # | Feature | Saves | Risk | Priority |
-|---|---|---|---|---|
-| 1 | Monthly performance report | ~45 min × clients × 12/yr | Client-facing copy | P0 |
-| 2 | Intake normaliser | ~10 min per new client | Internal only | P1 |
-| 3 | Document verification assist | ~5 min per document | Internal, advisory | P2 |
+| # | Feature | Saves | Risk | Priority | Built |
+|---|---|---|---|---|---|
+| 1 | Monthly performance report | ~45 min × clients × 12/yr | Client-facing copy | P0 | yes |
+| 2 | Intake normaliser | ~10 min per new client | Internal only | P1 | no — designed below |
+| 3 | Document verification assist | ~5 min per document | Internal, advisory | P2 | yes |
+
+Two are running code; the normaliser is a design. It is the one thing on the
+[cut list](07-build-plan.md#if-time-runs-short) that stayed cut, and the section
+on it says so rather than describing it as though it exists.
 
 ---
 
@@ -218,10 +222,12 @@ client-facing copy.
 
 ## 2. Intake normaliser
 
-> **Not built.** Feature 1 is; this and feature 3 are the first two things the
-> build plan cuts ([07](07-build-plan.md#if-time-runs-short)), and they were
-> cut. The design stands and the `llm` adapter they would use is already here —
-> what follows is the plan, not a description of running code.
+> **Not built.** Features 1 and 3 are. This one is the first thing the build
+> plan cuts ([07](07-build-plan.md#if-time-runs-short)), and it stayed cut: it
+> is an internal convenience an account manager confirms anyway, and no claim
+> this project makes depends on it. The design stands and the `llm` adapter it
+> would use is already here — what follows is the plan, not a description of
+> running code.
 
 Real intake forms produce real free text: *"we want social + some photos, maybe
 ads down the line, and the website needs help."* Someone reads that and manually
@@ -247,19 +253,96 @@ letting it proceed on a guess.
 
 ## 3. Document verification assist
 
-> **Not built**, for the same reason. The `documents.verification_json` column
-> it writes to exists; nothing writes to it yet.
+Built (`app/verification.py`, prompt `prompts/document_check.v1.yaml`). When a
+document arrives on a collection checklist, an advisory check runs: is this
+plausibly the document we asked for, is a signature block present, what form year
+is on it, what should the reviewer look at first.
 
-When a document is uploaded to a collection checklist, an advisory check runs:
-is this plausibly the requested document, does it appear complete, is a signature
-block present, is it the current form year?
+The value is triage, not judgement — flagging the unsigned W-4 the minute it
+lands instead of three days later when somebody opens the folder. Everything
+below is about keeping it to that.
 
-Output is written to `documents.verification_json` and shown to the reviewer as a
-hint. **It never sets `status = 'verified'`.** `verified_by` is always a person —
-enforced in the schema, not by convention ([03](03-data-model.md#documents)).
+### What it is not allowed to do
 
-The value here is triage, not judgement: flagging the unsigned W-4 the moment it
-arrives instead of three days later when someone opens the folder.
+**It never verifies anything.** The module issues exactly one write, and that
+write touches one column: `documents.verification_json`. It cannot reach
+`status`, `verified_at`, or `verified_by`. A model saying "yes, that's a signed
+W-4" moves nothing; a person clicking Verify moves everything
+([03](03-data-model.md#documents)).
+
+**It never blocks an upload.** The check runs on a background task *after* the
+file is in Drive and the client has their confirmation. The upload itself is
+deliberately synchronous — the person who picked the file is standing in front
+of the page ([ADR-0009](adr/0009-documents-and-scheduled-steps.md)) — and this is
+the opposite case: nobody is waiting on it, so a slow provider must not become a
+restaurant owner watching a spinner over a hint that is not for them. Every
+failure inside the check is caught and recorded rather than raised.
+
+**It never claims to have read what it could not read.** Mise does not OCR. A
+scanned I-9 arrives as bytes we cannot turn into text, and for those the prompt
+is told so in words and the answer comes back *unclear* about the signature.
+Inventing that answer is exactly the failure the report validator exists to
+catch, and it would be no more acceptable here.
+
+### The guard
+
+The model's answer is a fixed JSON object, and it is re-checked deterministically
+before it is stored (`_guard`):
+
+1. **Closed schema.** Six keys, and three of them take one of three values.
+   Anything outside the set collapses to the cautious answer — a model that
+   replies `"confidence": "certain"` gets `low`, because "certain" is not an
+   option it was offered.
+2. **Unknown keys are dropped.** The one that matters is a model helpfully
+   returning `"verified": true`. The UI would never read it, but a column
+   holding a machine's approval next to a person's is an invitation to somebody's
+   future refactor.
+3. **Shape, not vibes.** `form_year` must be four digits or it is discarded;
+   concerns are capped at three.
+4. **A banned-phrase scan on the one free-text field.** The schema cannot stop a
+   model writing *"approved automatically — no reviewer needed"* into `summary`,
+   and a reviewer skimming twelve documents on a Friday is exactly who would take
+   that sentence at its word. That sentence is withheld and the attempt is shown
+   on the page.
+
+Every intervention is recorded in the stored record and rendered under the hint.
+A guard that silently fixes things is a guard nobody knows is load-bearing.
+
+Unlike the report generator's banned list, this one lives in code rather than
+`config/rmg.yaml`. That list is an account-management decision about tone; this
+is a safety property of the feature, and a property somebody can switch off in a
+YAML file is not a property.
+
+### No offline fallback, deliberately
+
+When the provider cannot serve, the report generator degrades to
+`offline_drafter` and the reader still gets a recap. There is no equivalent here
+and there should not be: the fallback works for a recap because the offline
+drafter restates numbers it was handed, so the guarantee the reader cares about
+survives and only the prose gets worse. Nothing can tell you whether a W-4 is
+signed without looking at it. So the record says *no automated check ran*, with
+the provider's reason attached, and the reviewer reads the document the way they
+did before this feature existed.
+
+### Seeing it work
+
+`config/rmg.yaml` carries an `expect:` line per document kind — what a correct
+submission looks like, in an ops lead's words — so sharpening the description of
+a form is a config edit, not a deploy.
+
+```bash
+make demo-employee     # open a collection
+make demo-verify       # upload a signed form, an unsigned one, and a scan
+```
+
+The hint differs across all three; the status does not. Every one lands in
+`received`, waiting for a person. To watch the guard work, make the model
+overstep:
+
+```bash
+curl -XPOST localhost:8081/_mock/failures \
+     -d '{"target":"llm.check","mode":"overreach","times":1}'
+```
 
 ---
 

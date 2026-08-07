@@ -1,5 +1,5 @@
 .PHONY: help up dash down logs demo demo-duplicate demo-failure demo-employee \
-        demo-contractor documents prove-idempotency \
+        demo-contractor demo-verify documents prove-idempotency \
         report report-blocked report-hallucination reports \
         reset state runs dlq metrics dev dev-mock hosted verify-deploy \
         test lint check clean
@@ -54,6 +54,11 @@ demo-employee:  ## Onboard a new hire — the second workflow, same engine
 demo-contractor:  ## The same hire as a contractor: 3 steps skip, W-9 replaces I-9/W-4
 	python3 scripts/send_intake.py --url $(MISE_URL) --workflow employee_onboarding \
 		--set employment_type=contractor --set employee_name="Dana Okafor"
+
+demo-verify:  ## Upload a signed form and an unsigned one — the assist differs, the status does not
+	@python3 scripts/upload_document.py --url $(MISE_URL)
+	@python3 scripts/upload_document.py --url $(MISE_URL) --variant unsigned
+	@python3 scripts/upload_document.py --url $(MISE_URL) --variant scan
 
 documents:  ## What every open collection is still waiting for
 	@curl -s $(MISE_URL)/metrics \

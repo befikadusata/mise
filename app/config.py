@@ -127,6 +127,18 @@ class Settings(BaseSettings):
     llm_fallback_enabled: bool = True
     llm_fallback_after_seconds: float = 30.0
 
+    # --- document verification assist -------------------------------------
+    # An advisory triage hint on each uploaded document, written to
+    # `documents.verification_json` and shown to the reviewer. It never verifies
+    # anything and it never blocks an upload (app/verification.py), so turning
+    # it off costs a hint and nothing else — which is the right shape for a
+    # feature that depends on a third party being up.
+    document_check_enabled: bool = True
+    document_check_prompt: str = "document_check.v1"
+    # Small on purpose: the answer is a six-key JSON object. A budget large
+    # enough for an essay is an invitation to write one.
+    document_check_max_tokens: int = 300
+
     # --- demo data --------------------------------------------------------
     # Seeded at boot when `client_metrics` is empty, so a clean clone and the
     # hosted demo (no persistent disk) both have something to report on.

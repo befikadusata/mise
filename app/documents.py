@@ -132,7 +132,11 @@ async def receive(document_id: str, *, filename: str, content: bytes, content_ty
         UPDATE documents
            SET status = 'received', file_ref = ?, file_name = ?, file_url = ?,
                received_at = ?, review_note = NULL,
-               verified_at = NULL, verified_by = NULL
+               verified_at = NULL, verified_by = NULL,
+               -- The assist's verdict describes a file, not a document row.
+               -- A replacement upload inherits nothing from the one it
+               -- replaced (app/verification.py).
+               verification_json = NULL
          WHERE id = ?
         """,
         (
