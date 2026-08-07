@@ -206,9 +206,15 @@ app.include_router(api)
 
 @app.get("/health")
 def health() -> dict:
+    settings = get_settings()
     return {
         "status": "ok",
-        "mock_mode": get_settings().mock_mode,
+        "mock_mode": settings.mock_mode,
+        # Whether the mock vendor APIs answer from this process at MOCK_MOUNT or
+        # from a sibling container. The deployment verifier asks, because
+        # "/mock-api is not there" is a failure on the hosted shape and simply
+        # not applicable on the local one (ADR-0008).
+        "mock_embedded": settings.mock_embedded,
         "worker_last_tick_at": worker.last_tick_at(),
     }
 
