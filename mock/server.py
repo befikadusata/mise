@@ -232,14 +232,35 @@ def _monday_create_item(variables: dict) -> dict:
     return {"create_item": {"id": item_id, "name": variables["name"]}}
 
 
+# Both list endpoints page, because an adapter that only ever sees one page
+# cannot be shown to walk them. The two vendors page differently and the mock
+# keeps the difference: Monday's `boards` takes a 1-based `page` and signals the
+# end with a short page, `items_page` takes an opaque `cursor` and signals the
+# end with a null one.
+
+
 def _monday_list_boards(variables: dict) -> dict:
-    return {"boards": list(STATE["monday_boards"].values())}
+    boards = list(STATE["monday_boards"].values())
+    limit = int(variables.get("limit") or 25)
+    page = max(1, int(variables.get("page") or 1))
+    start = (page - 1) * limit
+    return {"boards": boards[start:start + limit]}
 
 
 def _monday_list_items(variables: dict) -> dict:
     board_id = str(variables.get("boardId", ""))
     items = [i for i in STATE["monday_items"].values() if str(i["board_id"]) == board_id]
-    return {"boards": [{"items_page": {"items": items}}]}
+
+    limit = int(variables.get("limit") or 25)
+    start = int(variables.get("cursor") or 0)
+    window = items[start:start + limit]
+    end = start + len(window)
+    # Opaque to the caller by contract; an offset here so the mock stays
+    # readable. A client that parses it is relying on something Monday does not
+    # promise, and would break against the real API.
+    cursor = str(end) if end < len(items) else None
+
+    return {"boards": [{"items_page": {"cursor": cursor, "items": window}}]}
 
 
 # --------------------------------------------------------------------- slack
@@ -267,8 +288,20 @@ async def slack_create_channel(request: Request) -> JSONResponse:
 
 
 @app.get("/slack/conversations.list")
-async def slack_list_channels() -> JSONResponse:
-    return JSONResponse({"ok": True, "channels": list(STATE["slack_channels"].values())})
+async def slack_list_channels(limit: int = 100, cursor: str = "") -> JSONResponse:
+    """Cursor-paged, the way Slack does it: `response_metadata.next_cursor`,
+    empty string on the last page rather than a missing key."""
+    channels = list(STATE["slack_channels"].values())
+    start = int(cursor or 0)
+    window = channels[start:start + limit]
+    end = start + len(window)
+    return JSONResponse(
+        {
+            "ok": True,
+            "channels": window,
+            "response_metadata": {"next_cursor": str(end) if end < len(channels) else ""},
+        }
+    )
 
 
 @app.get("/slack/users.lookupByEmail")

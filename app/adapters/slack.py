@@ -18,6 +18,13 @@ _RETRYABLE = {"service_unavailable", "internal_error", "fatal_error", "request_t
 _AUTH = {"invalid_auth", "not_authed", "token_revoked", "missing_scope", "account_inactive"}
 _BENIGN = {"name_taken", "already_in_channel"}
 
+# Slack's own guidance for `conversations.list`: page sizes much above 200 are
+# what produce timeouts rather than results. The ceiling bounds the walk at
+# 10,000 channels, which is far past any workspace this runs in — reaching it
+# means something is wrong, not large.
+_PAGE_SIZE = 200
+_MAX_PAGES = 50
+
 
 def _classify_body(status: int, body) -> None:
     if not isinstance(body, dict) or body.get("ok"):
@@ -73,12 +80,29 @@ async def create_channel(inputs: dict, ctx) -> Result:
 
 
 async def _lookup_channel(client: VendorClient, name: str) -> dict:
-    body = await client.request(
-        "GET", "/conversations.list", params={"limit": 1000, "exclude_archived": "true"}
-    )
-    for channel in body.get("channels", []):
-        if channel["name"] == name:
-            return {"ok": True, "channel": channel}
+    """Walk `conversations.list` until the channel turns up or the pages run out.
+
+    A single page was the original shape and it was wrong: `name_taken` is
+    Slack telling us the channel exists, so failing to find it in the first page
+    means we report a channel that does exist as unlistable. Slack pages by
+    cursor and recommends no more than 200 per request — asking for 1,000 is the
+    documented way to get a timeout instead of an answer.
+    """
+    cursor = ""
+    for _ in range(_MAX_PAGES):
+        params: dict = {"limit": _PAGE_SIZE, "exclude_archived": "true"}
+        if cursor:
+            params["cursor"] = cursor
+        body = await client.request("GET", "/conversations.list", params=params)
+
+        for channel in body.get("channels") or []:
+            if channel["name"] == name:
+                return {"ok": True, "channel": channel}
+
+        cursor = (body.get("response_metadata") or {}).get("next_cursor") or ""
+        if not cursor:
+            break
+
     raise AdapterError(
         ErrorClass.TERMINAL, f"slack said name_taken for '{name}' but it is not listable"
     )
