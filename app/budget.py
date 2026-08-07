@@ -101,12 +101,19 @@ def snapshot(adapter: str) -> dict:
         "tokens_this_minute": minute["tokens"],
         "daily_call_limit": None,
         "daily_calls_remaining": None,
+        "complexity_limit_per_minute": None,
+        "complexity_remaining_this_minute": None,
         "token_limit_per_minute": None,
         "tokens_remaining_this_minute": None,
     }
     if limits and limits.get("daily_calls"):
         result["daily_call_limit"] = limits["daily_calls"]
         result["daily_calls_remaining"] = max(0, limits["daily_calls"] - day["calls"])
+    if limits and limits.get("complexity_per_minute"):
+        result["complexity_limit_per_minute"] = limits["complexity_per_minute"]
+        result["complexity_remaining_this_minute"] = max(
+            0, limits["complexity_per_minute"] - minute["complexity_points"]
+        )
     if limits and limits.get("tokens_per_minute"):
         result["token_limit_per_minute"] = limits["tokens_per_minute"]
         result["tokens_remaining_this_minute"] = max(
@@ -132,6 +139,16 @@ def defer_seconds(adapter: str) -> float | None:
     if daily := limits.get("daily_calls"):
         used = _used(adapter, _day())["calls"]
         if daily - used <= daily * ratio:
+            return settings.rate_budget_defer_seconds
+
+    # The other half of Monday's two-dimensional limit, and the one a caller is
+    # more likely to hit first: a search-before-create over a large workspace
+    # spends complexity points far faster than it spends calls. Measuring it and
+    # then only reacting to the 429 would make the module docstring above a
+    # claim about one dimension dressed as a claim about two.
+    if per_minute := limits.get("complexity_per_minute"):
+        used = _used(adapter, _minute())["complexity_points"]
+        if per_minute - used <= per_minute * ratio:
             return settings.rate_budget_defer_seconds
 
     # Tokens are minute-scoped, so the hold only has to outlast the window.

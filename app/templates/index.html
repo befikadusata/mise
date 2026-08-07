@@ -45,7 +45,14 @@
   {{ bar(monday.calls_today, monday.daily_call_limit, 'calls used',
          'danger' if monday.daily_calls_remaining < monday.daily_call_limit * 0.1 else 'usage') }}
   <span class="budget-count">{{ monday.calls_today }} / {{ monday.daily_call_limit }} calls
-    · {{ monday.daily_calls_remaining }} left</span>
+    · {{ monday.daily_calls_remaining }} left
+    {# The other half of Monday's limit. Both are held back before the call,
+       so both belong on the tile — a dimension that can defer a step and is
+       not shown anywhere is one nobody can explain the delay from. #}
+    {%- if monday.complexity_limit_per_minute %}
+    · {{ monday.complexity_this_minute }} / {{ monday.complexity_limit_per_minute }}
+    complexity this minute
+    {%- endif %}</span>
 </section>
 {% endif %}
 

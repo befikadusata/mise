@@ -50,7 +50,13 @@ each onboarding is ~12 mutations; the `rate_budget` table exists so the adapter
 throttles before it hits the wall rather than after.
 
 Queries include a `complexity { before after }` field to read remaining budget —
-Mise requests it on writes and records the value.
+Mise requests it on writes and records the value. **Both dimensions are checked
+before the call, not just the daily one** (`app/budget.py`): complexity is the
+half a paginated search-before-create spends fastest, and a budget that is
+measured and displayed but only ever reacted to is a one-dimensional budget with
+a two-dimensional dashboard. Mise's defaults are the free/trial floor — 1,000
+calls a day and 1M points a minute — which is one environment variable to raise
+once RMG's plan is known.
 
 ### Mutations used
 

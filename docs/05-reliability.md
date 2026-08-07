@@ -109,15 +109,37 @@ existing object matching a natural key:
 
 | Adapter | Natural key | Method |
 |---|---|---|
-| Monday board | Board name within the workspace | `boards` query, filter by name |
-| Monday item | Item name within `(board_id, group_id)` | `items_page` query |
+| Monday board | Board name within the workspace | `boards` query, paged, filtered client-side |
+| Monday item | Item name within `(board_id, group_id)` | `items_page` query, walked by cursor |
 | Drive folder | Folder name within `parents[0]` | `files.list` with a `name = '…' and '…' in parents` query |
-| Slack channel | Channel name | `name_taken` error → `conversations.list` lookup |
+| Slack channel | Channel name | `name_taken` error → paged `conversations.list` lookup |
 
 Cost: one extra read per create. Benefit: the "zero duplicate remote objects"
 number in [01](01-problem-and-scope.md#how-success-is-measured) is a guarantee
 rather than a hope. That trade is obviously correct — reads are cheap and
 duplicate client boards are embarrassing.
+
+#### The search has to cover everything
+
+Only Drive lets us filter server-side. Monday offers no name filter on either
+`boards` or `items_page`, and Slack none on `conversations.list`, so those three
+are client-side scans over a listing — and a scan is only as good as the part of
+the list it saw. One unpaginated page was the first shape of this code and it was
+wrong in the way that matters most here: past the page size the search answers
+"no such board", the create it was guarding runs, and the result is exactly the
+duplicate client board this whole section exists to prevent. The bug would also
+be invisible until the workspace grew, which is the worst time to find it.
+
+So each of the three walks its vendor's own paging — Monday's `boards` by 1-based
+`page` and a short page as the terminator, `items_page` by opaque cursor, Slack by
+`response_metadata.next_cursor` — and the mock server pages the same way, so the
+adapters are exercised against something that actually makes them iterate.
+
+The walks are bounded (5,000 boards, 25,000 items on one board, 10,000 channels),
+and **reaching a ceiling is a terminal failure, not a licence to create**: we
+cannot say the object is absent, so the step dead-letters with its request
+attached and a person decides. A wrong answer that looks like success is the one
+outcome this layer is not allowed to produce.
 
 When a search finds an existing object, the step's output carries
 `adopted: true`. The dashboard needs to distinguish "provisioned this" from

@@ -13,6 +13,14 @@ It is deliberately read-mostly. It sends two signed webhooks, uploads one small
 file, and generates two reports — all against mocked vendors — then asserts on
 what came back. Anything it cannot verify it says it cannot verify, rather than
 passing quietly.
+
+It also runs clean against `make verify-deploy` with no arguments, which points
+at localhost. That is not a detail: a verifier whose own default target comes
+back red teaches the person running it to discount the output, which is the one
+thing this file cannot afford. So the webhook secret falls back through
+`--secret`, `WEBHOOK_SECRET`, and then the two stock defaults; and the check for
+the embedded mock mount skips with a reason on a deployment that does not use
+one, rather than failing a correct system.
 """
 
 from __future__ import annotations
@@ -21,17 +29,19 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-GREEN, RED, YELLOW, DIM, BOLD, RESET = (
-    "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[1m", "\033[0m"
+GREEN, RED, YELLOW, BLUE, DIM, BOLD, RESET = (
+    "\033[32m", "\033[31m", "\033[33m", "\033[34m", "\033[2m", "\033[1m", "\033[0m"
 )
 
 PASS, FAIL, WARN = f"{GREEN}[PASS]{RESET}", f"{RED}[FAIL]{RESET}", f"{YELLOW}[WARN]{RESET}"
+SKIP = f"{BLUE}[SKIP]{RESET}"
 
 _failures = 0
 
@@ -54,6 +64,24 @@ def warn(ok: bool, label: str, detail: str = "", hint: str = "") -> bool:
     """Not a failure: 'you probably meant to' advice, which still needs saying."""
     _line(PASS if ok else WARN, label, detail if ok else (hint or detail))
     return ok
+
+
+def skip(label: str, reason: str) -> None:
+    """Not applicable to this target, and said out loud.
+
+    Silence would be worse than either a pass or a fail: a check that vanishes
+    is one nobody notices stopped running.
+    """
+    _line(SKIP, label, reason)
+
+
+# The two secrets a Mise ends up with when nobody chose one: the compose default
+# and the value render.yaml ships. Since `make verify-deploy` points at
+# localhost unless told otherwise, defaulting to either alone means the most
+# invitingly-named target fails against a working system. A wrong signature is
+# refused before a run is created, so trying both costs one 401 and no state.
+DEV_SECRET = "dev-secret-change-me"
+HOSTED_SECRET = "mise-public-demo-secret"
 
 
 def call(url: str, body: dict | None = None, *, headers: dict | None = None,
@@ -128,6 +156,41 @@ def post_intake(
         return {"_error": exc.read().decode()[:300], "_status": exc.code}
     except Exception as exc:  # noqa: BLE001
         return {"_error": f"{type(exc).__name__}: {exc}"}
+
+
+def candidate_secrets(explicit: str | None) -> list[str]:
+    """What to sign with, most specific first.
+
+    An explicit `--secret` or `WEBHOOK_SECRET` is taken at its word — if it is
+    wrong, that is the answer and the check should say so. Only when neither is
+    given do we fall back to trying both stock defaults, because a verifier that
+    fails on its own default target teaches a reviewer to distrust the output.
+    """
+    if explicit:
+        return [explicit]
+    if from_env := os.getenv("WEBHOOK_SECRET"):
+        return [from_env]
+    return [DEV_SECRET, HOSTED_SECRET]
+
+
+def signed_intake(
+    url: str, secrets: list[str], payload: dict | None = None,
+    workflow: str = "client_onboarding",
+) -> tuple[dict, str | None]:
+    """One intake, signed with the first candidate the deployment accepts.
+
+    Returns the last response when every candidate is refused, so the failing
+    check still has the deployment's own words to print.
+    """
+    response: dict = {}
+    for secret in secrets:
+        response = post_intake(url, secret, payload, workflow)
+        # 401 is specifically "I did not like that signature". Anything else —
+        # accepted, or a 400 on the payload — means the secret was fine and the
+        # result is the one worth reporting.
+        if response.get("_status") != 401:
+            return response, secret
+    return response, None
 
 
 def previous_month() -> str:
@@ -219,11 +282,14 @@ def wait_for_reminder(url: str, run_id: str, timeout: float = 20.0) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="the deployed base URL")
-    parser.add_argument("--secret", default="mise-public-demo-secret",
-                        help="WEBHOOK_SECRET the deployment was given")
+    parser.add_argument("--secret", default=None,
+                        help="WEBHOOK_SECRET the deployment was given; falls back to "
+                             "the environment, then to the compose and render.yaml "
+                             "defaults in turn")
     args = parser.parse_args()
     url = args.url.rstrip("/")
     period = previous_month()
+    secrets = candidate_secrets(args.secret)
 
     print(f"\n{BOLD}Verifying {url}{RESET}")
 
@@ -261,15 +327,23 @@ def main() -> int:
     # 3 -------------------------------------------------------------------
     # The whole reason the mock is embedded rather than a second service.
     print(f"\n{BOLD}3. The mock vendor APIs are reachable from inside{RESET}")
-    state = call(f"{url}/mock-api/_mock/state")
-    check("counts" in state, "mock API answers over the mount",
-          state.get("_error", f"{url}/mock-api"))
+    if health.get("mock_embedded"):
+        state = call(f"{url}/mock-api/_mock/state")
+        check("counts" in state, "mock API answers over the mount",
+              state.get("_error", f"{url}/mock-api"))
+    else:
+        # The local stack runs the mock as its own container, which is the more
+        # honest shape and has no mount to answer on. Failing here would be the
+        # verifier marking a correct deployment broken.
+        skip("mock API answers over the mount",
+             "MOCK_EMBEDDED is off — the mock is a sibling container here")
 
     # 4 -------------------------------------------------------------------
     print(f"\n{BOLD}4. Provisioning runs end to end{RESET}")
-    accepted = post_intake(url, args.secret)
+    accepted, secret = signed_intake(url, secrets)
     documents: list[dict] = []
     if check("run_id" in accepted, "a signed webhook is accepted",
+             f"signed with {secret}" if len(secrets) > 1 else "",
              hint=accepted.get("_error", "")[:80] or "does --secret match WEBHOOK_SECRET?"):
         detail = wait_for(url, accepted["run_id"])
         run = detail.get("run") or {}
@@ -320,7 +394,8 @@ def main() -> int:
     # The claim the second workflow exists to make. A contractor payload skips
     # three steps and gets a different tax form, with no code involved.
     print(f"\n{BOLD}6. The second workflow runs on the same engine{RESET}")
-    hire = post_intake(url, args.secret, CHECK_HIRE, "employee_onboarding")
+    hire, _ = signed_intake(url, [secret] if secret else secrets,
+                            CHECK_HIRE, "employee_onboarding")
     if check("run_id" in hire, "an employee intake is accepted", hire.get("_error", "")[:80]):
         detail = wait_for(url, hire["run_id"])
         run = detail.get("run") or {}

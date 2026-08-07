@@ -93,7 +93,7 @@ make reset
 make prove-idempotency
 ```
 
-Let the 14 checks scroll.
+Let the 15 checks scroll.
 
 > Four separate routes to a duplicate client board — concurrent redelivery, a
 > worker killed mid-flight with vendor calls open, a full replay from scratch,

@@ -86,8 +86,16 @@ class Settings(BaseSettings):
     schedule_day_seconds: float = 86_400.0
 
     # --- rate budget ------------------------------------------------------
-    # Monday's published limits for the plans RMG would be on. Both dimensions
-    # matter: complexity points per minute *and* calls per day.
+    # Monday's published limits, read from developer.monday.com/api-reference/
+    # docs/rate-limits on 2026-08-07. Both dimensions matter and both are
+    # enforced before the call, not just after the 429 (app/budget.py).
+    #
+    # These are the *free/trial* figures, which are the floor: 1,000 calls a day
+    # (Free/Standard/Basic; Pro is 10,000 and Enterprise 25,000) and 1M
+    # complexity points a minute (a personal token on a paid account gets 10M).
+    # Starting at the floor means the first surprise is a run finishing a minute
+    # late rather than a client half-onboarded — and it is one env var to raise
+    # once RMG's actual plan is known (open question 1, docs/01).
     monday_daily_call_limit: int = 1000
     monday_complexity_per_minute: int = 1_000_000
     # Stop attempting when less than this fraction of the daily budget is left.

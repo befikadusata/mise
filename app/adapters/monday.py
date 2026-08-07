@@ -112,30 +112,72 @@ mutation ($boardId: ID!, $groupId: String!, $name: String!, $columnValues: JSON!
 """
 
 _FIND_BOARD = """
-query {
-  boards (limit: 200) { id name }
+query ($limit: Int!, $page: Int!) {
+  boards (limit: $limit, page: $page) { id name }
 }
 """
 
 _FIND_ITEM = """
-query ($boardId: ID!) {
+query ($boardId: ID!, $limit: Int!, $cursor: String) {
   boards (ids: [$boardId]) {
-    items_page (limit: 500) { items { id name } }
+    items_page (limit: $limit, cursor: $cursor) {
+      cursor
+      items { id name }
+    }
   }
 }
 """
+
+# Monday offers no name filter on either query, so the natural-key search is a
+# client-side scan and the scan has to cover everything. One unpaginated page
+# was the original shape of this code and it was wrong in the one way that
+# matters: past the page size the search silently misses and the create it was
+# guarding runs anyway, producing the duplicate client board this whole project
+# exists to prevent.
+#
+# Page sizes are the vendor's own maxima. The page ceilings below exist so a
+# pathological account cannot turn one step into an unbounded call loop; they
+# are high enough that hitting one means something is wrong rather than large.
+_BOARD_PAGE_SIZE = 100
+_ITEM_PAGE_SIZE = 500
+_MAX_BOARD_PAGES = 50   # 5,000 boards
+_MAX_ITEM_PAGES = 50    # 25,000 items on one board
 
 
 # ------------------------------------------------------- search before create
 
 
+def _exhausted(what: str, seen: int) -> AdapterError:
+    """Refuse rather than create.
+
+    Reaching the page ceiling means we cannot say whether the object exists.
+    Creating it anyway is the duplicate; failing terminally sends the step to
+    the dead-letter queue with the exact request attached, where a person can
+    look and replay. A wrong answer that looks like success is the one outcome
+    this file is not allowed to produce.
+    """
+    return AdapterError(
+        ErrorClass.TERMINAL,
+        f"monday: could not finish searching {what} after {seen} — refusing to "
+        f"create something that may already exist",
+    )
+
+
 async def _find_board(client: VendorClient, name: str) -> dict | None:
     """The natural key for a board is its name within the workspace."""
-    data = await _graphql(client, _FIND_BOARD, {})
-    for board in data.get("boards") or []:
-        if board.get("name") == name:
-            return board
-    return None
+    for page in range(1, _MAX_BOARD_PAGES + 1):
+        data = await _graphql(
+            client, _FIND_BOARD, {"limit": _BOARD_PAGE_SIZE, "page": page}
+        )
+        boards = data.get("boards") or []
+        for board in boards:
+            if board.get("name") == name:
+                return board
+        # A short page is the last page — Monday signals the end by returning
+        # fewer than asked for, not by an explicit flag.
+        if len(boards) < _BOARD_PAGE_SIZE:
+            return None
+    raise _exhausted("boards", f"{_MAX_BOARD_PAGES * _BOARD_PAGE_SIZE} of them")
 
 
 async def _find_item(client: VendorClient, board_id: str, name: str) -> dict | None:
@@ -145,12 +187,26 @@ async def _find_item(client: VendorClient, board_id: str, name: str) -> dict | N
     two with the same title on the same board. A workflow that did would need a
     different natural key, not a different mechanism.
     """
-    data = await _graphql(client, _FIND_ITEM, {"boardId": str(board_id)})
-    for board in data.get("boards") or []:
-        for item in (board.get("items_page") or {}).get("items") or []:
-            if item.get("name") == name:
-                return item
-    return None
+    cursor: str | None = None
+    for _ in range(_MAX_ITEM_PAGES):
+        data = await _graphql(
+            client,
+            _FIND_ITEM,
+            {"boardId": str(board_id), "limit": _ITEM_PAGE_SIZE, "cursor": cursor},
+        )
+        cursor = None
+        for board in data.get("boards") or []:
+            page = board.get("items_page") or {}
+            for item in page.get("items") or []:
+                if item.get("name") == name:
+                    return item
+            cursor = page.get("cursor") or cursor
+        # items_page pages by cursor, and a null cursor is the end of the board.
+        if not cursor:
+            return None
+    raise _exhausted(
+        f"board {board_id}", f"{_MAX_ITEM_PAGES * _ITEM_PAGE_SIZE} items"
+    )
 
 
 # ------------------------------------------------------------------- actions

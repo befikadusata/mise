@@ -309,6 +309,16 @@ def test_budget_defers_before_the_daily_allowance_is_gone():
     assert budget.defer_seconds("monday") == pytest.approx(60.0)
 
 
+def test_the_complexity_dimension_is_enforced_and_not_merely_watched():
+    """Monday's limit has two halves and a search-before-create spends the
+    complexity half far faster than the call half. Measuring one and enforcing
+    the other would be a two-dimensional budget in the docstring only."""
+    assert budget.defer_seconds("monday") is None
+
+    budget.record("monday", calls=1, complexity=950_000)  # limit 1M, reserve 10%
+    assert budget.defer_seconds("monday") == pytest.approx(60.0)
+
+
 def test_an_adapter_with_no_published_limit_is_never_deferred():
     budget.record("slack", calls=100_000)
     assert budget.defer_seconds("slack") is None
@@ -320,6 +330,7 @@ def test_budget_snapshot_reports_what_is_left():
     assert snapshot["calls_today"] == 4
     assert snapshot["complexity_this_minute"] == 120
     assert snapshot["daily_calls_remaining"] == 996
+    assert snapshot["complexity_remaining_this_minute"] == 1_000_000 - 120
 
 
 def test_a_budgeted_step_is_held_back_rather_than_attempted(payload, monkeypatch):
