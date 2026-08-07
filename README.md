@@ -375,3 +375,7 @@ Things I'd want to confirm rather than assume — see
    be pulled live per-platform (GBP's approval gate makes this a real decision).
 3. Tolerance for AI-drafted client-facing copy: auto-send, or account-manager
    review gate before it leaves the building.
+
+## Licence
+
+[MIT](LICENSE). Written as a work sample; reuse any of it.
