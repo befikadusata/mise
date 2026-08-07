@@ -2,7 +2,9 @@ name: CI
 
 # Two jobs, because this repo makes two different kinds of claim.
 #
-# `check` is the ordinary one: the code lints and 179 tests pass.
+# `check` is the ordinary one: the code lints and the test suite passes.
+# Deliberately not a count: a number here drifts the moment a test is added,
+# and a comment that is quietly wrong is worse than one that says less.
 #
 # `prove` is the one worth having. README says four separate routes to a
 # duplicate client board each produce zero duplicates — including killing the

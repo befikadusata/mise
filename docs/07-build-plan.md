@@ -196,7 +196,7 @@ project was specifically designed not to be.
 - [x] `docker compose up` works from a clean clone with **no credentials and no
       accounts** — including the AI report generator, via the bundled mock model
       (or a real local one with `--profile llm`).
-- [x] `make prove-idempotency` passes (14 checks).
+- [x] `make prove-idempotency` passes (15 checks).
 - [x] A deliberately failed step is visible, alerted, and replayable from the UI.
 - [x] Three workflows — client onboarding, employee onboarding, and the monthly
       report — run on the same orchestrator with no branching in the engine.
