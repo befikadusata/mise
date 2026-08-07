@@ -41,14 +41,28 @@ guarantee rather than an aspiration, and `make prove-idempotency` tests it.
 Replay becomes safe, which is what makes the dead-letter queue useful rather than
 decorative — an unsafe replay button is one nobody dares press.
 
-**Bad.** One extra read per create-type step. Every new adapter action must
-declare its natural key or explicitly opt out — a real ongoing tax on
-contributors.
+**Bad.** One extra read per create-type step. And the three layers are not
+equally protected. Layers 1 and 2 are structural: the UNIQUE index is the
+database's job, and the ledger lookup runs in the worker before the adapter is
+called, so an adapter author cannot skip it. **Layer 3 is convention.** Each
+adapter implements its own natural-key search — `_find_board`, `_find_item`,
+`_find_folder` — and nothing in `app/adapters/base.py` requires a new create
+action to have one. An author who forgets reopens exactly the crash window this
+layer exists to close.
 
-**Mitigation.** The adapter base class requires create-type actions to implement
-`find_existing()`. Opting out is possible but must be explicit and commented.
-Making the safe path the default and the unsafe path the one you have to justify
-is the whole trick.
+**Mitigation, and its limit.** What the searches do is tested per adapter
+(`tests/test_adapters.py`): a board past the first page is still found, a scan
+that cannot be finished refuses rather than creating, items are walked by cursor
+until it comes back null. That covers the searches that exist. It does not
+catch the create action that ships without one, and `make prove-idempotency`
+would not either — it exercises the adapters we have.
+
+Making this structural means the base class declaring create-type actions and
+requiring a `find_existing` on each, which is the shape ADR-0004 originally
+claimed was already built. It was not. Writing it down as convention is the
+honest description of the current system; the same argument that put the ledger
+lookup in the worker rather than in each adapter applies here and has not been
+acted on.
 
 ## Note
 

@@ -344,12 +344,17 @@ silently shows the wrong one is worse than a long URL. A real deployment reaches
 it through a signed link in the welcome email; the demo link is unauthenticated
 and says so.
 
-One dependency note, because it shaped two designs: the app has **no form
-parser**. Starlette's `request.form()` asserts on `python-multipart` even for
-urlencoded bodies, and neither the replay mode selector nor the review textarea
-justified a dependency — the mode rides in the query string, and the review form
-is parsed with three lines of `urllib.parse.parse_qs`. The forms are still
-ordinary HTML forms that work without JavaScript.
+One dependency note, because it shaped a design and then outlived its own
+reason. Starlette's `request.form()` asserts on `python-multipart` even for
+urlencoded bodies, so the replay selector and the review textarea were first
+built to avoid it — the mode rides in the query string, and the review body was
+parsed with three lines of `urllib.parse.parse_qs`. Document upload settled it
+the other way: a file input has no urlencoded equivalent, and hand-rolling a
+multipart parser to dodge the standard one is the wrong kind of frugal. With the
+dependency present, `request.form()` reads both (`app/dashboard.py`). The mode
+stays in the query string — a two-value choice does not need a body — but that
+is now a preference rather than a constraint. The forms are still ordinary HTML
+forms that work without JavaScript.
 
 ## Deployment
 
