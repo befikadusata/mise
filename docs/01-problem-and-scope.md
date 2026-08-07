@@ -42,7 +42,7 @@ section of the role description.
 | # | Capability | Loop |
 |---|---|---|
 | 1 | Intake webhook → durable, replayable run | 1, 1b |
-| 2 | Google Drive folder provisioning (Shared Drive) | 1, 1b |
+| 2 | Google Drive folder provisioning (user OAuth by default) | 1, 1b |
 | 3 | Monday.com board creation + per-service task assignment | 1, 1b |
 | 4 | Slack channel creation, owner invitation, kickoff post | 1, 1b |
 | 5 | Welcome email/SMS sequence scheduling | 1 |

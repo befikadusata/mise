@@ -229,7 +229,7 @@ story.
 | [06 — AI features](docs/06-ai-features.md) | The two AI features, their guardrails, and the one not built |
 | [07 — Build plan](docs/07-build-plan.md) | Milestones, scope cuts, and what "done" means |
 | [08 — Demo script](docs/08-demo-script.md) | A seven-minute walkthrough, failure path first |
-| [ADRs](docs/adr/) | The nine decisions worth writing down, downsides included |
+| [ADRs](docs/adr/) | The ten decisions worth writing down, downsides included |
 
 **There is no paid dependency anywhere in this project** — Python · FastAPI ·
 SQLite · Jinja, Telegram for alerts, and an LLM that is a bundled offline drafter

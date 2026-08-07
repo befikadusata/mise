@@ -350,8 +350,9 @@ def _tracker(run_id: str, message: str) -> RedirectResponse:
     return RedirectResponse(f"/onboarding/{run_id}?flash={message}", status_code=303)
 
 
-# `mode` rides in the query string rather than the form body so the app needs no
-# multipart parser — one fewer dependency for a two-value choice.
+# `mode` rides in the query string rather than the form body. That began as a way
+# to avoid a form parser; `_form` above explains why we have one anyway. It stays
+# because a two-value choice reads fine as a URL and needs no body at all.
 @router.post("/runs/{run_id}/replay")
 def replay_action(run_id: str, mode: str = "failed"):
     try:

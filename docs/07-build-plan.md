@@ -226,6 +226,13 @@ project was specifically designed not to be.
       published tables; two numbers had moved and the ADR records both.
 - [x] Every design doc matches what was actually built. Where it doesn't, the doc
       is updated — a design document that quietly diverges from the system is
-      worse than none. Two corrections were made rather than papered over: the
-      Anthropic driver ADR-0007 claimed existed was never written, and the
-      cached-example fallback it specified was replaced with something honest.
+      worse than none. Four corrections were made rather than papered over: the
+      Anthropic driver ADR-0007 claimed existed was never written; the
+      cached-example fallback it specified was replaced with something honest;
+      the `find_existing()` base-class contract ADR-0004 claimed enforces
+      search-before-create does not exist, and that layer is convention backed by
+      per-adapter tests; and [02](02-architecture.md#dashboard) still described a
+      hand-rolled form parser that document upload had already replaced. The
+      first two were found while writing the docs, the last two by re-reading
+      them against the code — which is the argument for doing that on a schedule
+      rather than once.
