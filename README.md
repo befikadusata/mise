@@ -14,8 +14,7 @@ dead-letter queue with an alert and a one-click replay.
 Built as a work sample for Restaurant Media Group's *Technical Systems & AI
 Automation Engineer* role.
 
-![The operator dashboard: run list, health tiles, Monday's API budget, and three
-open dead letters](docs/images/dashboard.png)
+![The Mise dashboard: run list, health tiles, Monday's API budget, and three open dead letters](docs/images/dashboard.png)
 
 ## The interesting part is the failure path
 
@@ -40,9 +39,7 @@ Those facts shaped more of this design than the happy path did — see
 [04 — Integrations](docs/04-integrations.md) and
 [05 — Reliability](docs/05-reliability.md).
 
-![A failed step, expanded: a Monday GraphQL error arriving as HTTP 200, recorded
-as terminal, with the exact request and response that caused
-it](docs/images/run-timeline.png)
+![A failed step expanded: a Monday GraphQL error arriving as HTTP 200, classified terminal, with the exact request and response that caused it](docs/images/run-timeline.png)
 
 That is the second bullet, on screen: HTTP 200, classified `terminal`, with the
 request and response stored per attempt. Credentials are redacted on write,
