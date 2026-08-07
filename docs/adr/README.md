@@ -14,6 +14,7 @@ chosen differently, and where the reasoning matters more than the outcome.
 | [0007](0007-open-source-stack.md) | Zero-cost stack — no paid dependency; Groq/Ollama for LLM, Telegram alerts + Slack provisioning | Free-tier shelf life, queued rather than parallel report generation, and slightly more editing of open-weight prose — in exchange for a project that costs nothing to build, run, or host |
 | [0008](0008-hosted-demo-shape.md) | Hosted demo is one container, and degrades to an offline drafter in the open | A publicly reachable failure-injection endpoint and flat fallback prose, in exchange for a link that cannot be broken by a quota and still runs every demo |
 | [0009](0009-documents-and-scheduled-steps.md) | Document reminders are scheduled steps; uploaded files live in Drive, not here | A fourth run status and reminders that are recorded rather than emailed, in exchange for a chase sequence that retries, alerts and replays like everything else |
+| [0010](0010-form-intake-bridge.md) | The form→webhook bridge is a route here, not a Make/n8n scenario | A second signature scheme and submissions rejected on an unmapped option, in exchange for no second runtime and one place a submission is traceable |
 
 ## Format
 

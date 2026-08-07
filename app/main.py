@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from . import (
     dashboard,
     db,
+    forms,
     reads,
     replay,
     review,
@@ -45,6 +46,12 @@ async def lifespan(app: FastAPI):
     # rather than halfway through provisioning a client.
     loaded = workflows.load_all()
     log.info("loaded %d workflow(s): %s", len(loaded), ", ".join(sorted(loaded)))
+
+    # Same reasoning one layer out: a form mapping that cannot produce a
+    # workflow's required inputs should fail here rather than reject a client's
+    # submission with a 400 that reads like the client's fault (ADR-0010).
+    for name, fields in forms.validate_mappings().items():
+        log.info("form mapping '%s': %d field(s)", name, fields)
     log.info("mock_mode=%s llm_driver=%s", settings.mock_mode, settings.llm_driver)
 
     # The hosted demo has no persistent disk, so this is what stands between a
@@ -74,6 +81,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(webhooks.router)
+app.include_router(forms.router)
 app.include_router(dashboard.router)
 
 if get_settings().mock_embedded:

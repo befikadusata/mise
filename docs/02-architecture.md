@@ -20,8 +20,8 @@
                     ┌─────────────────────────────────────────────┐
    Typeform /       │  FastAPI app (single process)               │
    Google Form ────▶│                                             │
-   webhook          │  ┌───────────┐                              │
-                    │  │  intake   │ HMAC verify → dedupe → 202   │
+   submission       │  ┌───────────┐                              │
+                    │  │  intake   │ verify → map → dedupe → 202  │
                     │  └─────┬─────┘                              │
                     │        │ writes run + steps                 │
                     │        ▼                                    │
@@ -92,6 +92,14 @@ That is the entire operational surface.
 Returning fast and doing zero vendor I/O in the request path is deliberate:
 Typeform and Google Forms both retry on timeout, and a slow handler turns one
 submission into three runs.
+
+`/forms/{provider}/{workflow}` is the same path with two steps in front of it,
+because no form vendor sends the canonical payload: the provider's own signature
+scheme is verified first, then the submission's answers are mapped onto workflow
+inputs and its option labels translated into the slugs `when:` tests. Everything
+from `event_key` onwards is shared — a form submission and a hand-signed webhook
+produce the same run (`app/forms.py`,
+[ADR-0010](adr/0010-form-intake-bridge.md)).
 
 ### 2. Orchestration
 
