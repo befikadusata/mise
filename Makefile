@@ -1,4 +1,5 @@
 .PHONY: help up dash down logs demo demo-duplicate demo-failure demo-employee \
+        demo-form demo-form-unmapped \
         demo-contractor demo-verify documents prove-idempotency \
         report report-blocked report-hallucination reports \
         reset state runs dlq metrics dev dev-mock hosted verify-deploy \
@@ -47,6 +48,12 @@ demo-failure:  ## Break a step permanently and watch it dead-letter and alert
 		-d '{"target":"monday.create_item","mode":"graphql_error","times":-1}' >/dev/null
 	@python3 scripts/send_intake.py --url $(MISE_URL)
 	@echo "\nWatch it fail:  make logs   |   inspect it:  $(MISE_URL)  or  make dlq"
+
+demo-form:  ## Post a real Typeform payload through the bridge — prose labels in, slugs out
+	python3 scripts/send_form.py --url $(MISE_URL)
+
+demo-form-unmapped:  ## Tick a service nobody mapped — expect a 400 naming it, not a dropped service
+	python3 scripts/send_form.py --url $(MISE_URL) --unmapped
 
 demo-employee:  ## Onboard a new hire — the second workflow, same engine
 	python3 scripts/send_intake.py --url $(MISE_URL) --workflow employee_onboarding

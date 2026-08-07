@@ -1,0 +1,79 @@
+# Form question → workflow input.
+#
+# This file is the whole form bridge (docs/adr/0010-form-intake-bridge.md).
+# Renaming a Typeform question, adding a service to the menu, or pointing a
+# second form at the same workflow is an edit here — not a code change and not a
+# scenario rebuilt in someone's browser.
+#
+# `fields:` maps a canonical workflow input to the form keys that can supply it.
+# A list means aliases, tried in order, which is how one mapping serves both
+# providers: Typeform sends the question's `ref`, the Apps Script sender sends
+# the question's visible title.
+#
+#   canonical_input: [typeform_ref, "Google Forms question title"]
+#
+# `choices:` translates what a respondent *sees* into what a workflow `when:`
+# tests. Without it every service task silently skips, because
+# "Social Media Management" is not `social_media_management`. An option that
+# reaches intake without an entry here is rejected by name rather than dropped.
+#
+# Validated at boot against each workflow's required inputs, so a typo here
+# fails at startup instead of on a client's submission.
+
+client_onboarding:
+  fields:
+    client_name: [client_name, "Restaurant name"]
+    location: [location, "City and state"]
+    services: [services, "Which services are you signing up for?"]
+    primary_contact_email: [primary_contact_email, contact_email, "Best email for your main contact"]
+
+  choices:
+    services:
+      "Social Media Management": social_media_management
+      "Video & Reels": video_and_reels
+      "Food Photography": food_photography
+      "Graphic & Menu Design": graphic_and_menu_design
+      "Influencer Outreach": influencer_outreach
+      "Review Generation": review_generation
+      "Listings Management": listings_management
+      "Google Business Profile": google_business_profile
+      "Google Ads": google_ads
+      "SMS & Email Marketing": sms_and_email_marketing
+      "Marketing Automation": marketing_automation
+      "Website Development": website_development
+
+employee_onboarding:
+  fields:
+    employee_name: [employee_name, "Full name"]
+    role: [role, "Job title"]
+    department: [department, "Department"]
+    employment_type: [employment_type, "Employment type"]
+    start_date: [start_date, "First day"]
+    manager_email: [manager_email, "Hiring manager's email"]
+    personal_email: [personal_email, "Personal email address"]
+
+  choices:
+    # The department list is the service list plus the teams that never appear
+    # on a client's order form. Keeping the keys identical to `owners:` in
+    # rmg.yaml is what lets the workflow resolve an owner from a department.
+    department:
+      "Social Media Management": social_media_management
+      "Video & Reels": video_and_reels
+      "Food Photography": food_photography
+      "Graphic & Menu Design": graphic_and_menu_design
+      "Influencer Outreach": influencer_outreach
+      "Review Generation": review_generation
+      "Listings Management": listings_management
+      "Google Business Profile": google_business_profile
+      "Google Ads": google_ads
+      "SMS & Email Marketing": sms_and_email_marketing
+      "Marketing Automation": marketing_automation
+      "Website Development": website_development
+
+    # Worth being pedantic about: this field decides which tax form the new
+    # hire is asked to sign. A contractor sent a W-4 is a paperwork error with
+    # an accountant on the other end of it.
+    employment_type:
+      "Full time": full_time
+      "Part time": part_time
+      "Contractor": contractor

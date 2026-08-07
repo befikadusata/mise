@@ -67,6 +67,7 @@ make demo-contractor   # the same hire as a contractor: 3 steps skip, W-9 replac
 make documents         # the D+2/D+5/D+9 chase, one second to the day locally
 make demo-verify       # a signed form, an unsigned one, and a scan we can't read
 make demo-failure      # break Monday permanently: dead letters, an alert, a replay
+make demo-form         # a real Typeform payload, signed Typeform's way
 ```
 
 Without Docker, for the tests and linter:
@@ -74,8 +75,33 @@ Without Docker, for the tests and linter:
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-make check                    # ruff + 202 tests, exactly what CI runs
+make check                    # ruff + 224 tests, exactly what CI runs
 ```
+
+## The form is where the run comes from
+
+`make demo` posts the canonical payload. Real clients fill in a Typeform, which
+sends something else entirely: nested answers keyed by field ID, signed with
+base64 rather than hex, and options carrying the prose a respondent *saw*.
+`POST /forms/{provider}/{workflow}` is that hop, and it is a route here rather
+than the Make or n8n scenario the design originally assumed
+([ADR-0010](docs/adr/0010-form-intake-bridge.md)).
+
+The failure it exists to prevent is a quiet one. A client ticks
+`"Social Media Management"`; the workflow's `when:` tests
+`'social_media_management' in services`. Miss the translation and every service
+task evaluates false — the board is created, not one task is on it, and nothing
+anywhere is red.
+
+```bash
+make demo-form-unmapped   # tick a service nobody mapped
+```
+
+That returns a **400 naming the option**, and creates no run. Accepting it and
+dropping the value would mean a client who bought a service that no one was ever
+assigned — so the mapping in [`config/form_mappings.yaml`](config/form_mappings.yaml)
+is validated at boot, and an option it does not recognise is refused rather than
+discarded.
 
 ## Prove the reliability claims rather than taking them on faith
 

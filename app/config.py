@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     # Off only for the bundled demo scripts; the hosted demo keeps it on.
     webhook_require_signature: bool = True
 
+    # --- form intake bridge -----------------------------------------------
+    # Typeform signs with its own scheme and its own secret, so it gets its own
+    # variable rather than sharing WEBHOOK_SECRET: the two are rotated by
+    # different people on different days, and a shared secret makes rotating
+    # either one an outage for both (app/forms.py).
+    typeform_secret: str = ""
+    form_mappings_file: str = str(ROOT / "config" / "form_mappings.yaml")
+
     # --- worker -----------------------------------------------------------
     worker_enabled: bool = True
     worker_poll_interval_ms: int = 500
@@ -236,6 +244,20 @@ def get_agency_config() -> dict:
     open question 1 in docs/01-problem-and-scope.md.
     """
     path = Path(get_settings().config_file)
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text()) or {}
+
+
+@functools.lru_cache
+def get_form_mappings() -> dict:
+    """Form question → workflow input, keyed by workflow name.
+
+    Same argument as `get_agency_config`, applied to the intake edge: which
+    question on which form feeds `services` is a thing that changes whenever
+    marketing rewords the form, and it should never be a deploy (app/forms.py).
+    """
+    path = Path(get_settings().form_mappings_file)
     if not path.exists():
         return {}
     return yaml.safe_load(path.read_text()) or {}

@@ -6,6 +6,92 @@ between a demo and a system is whether these were found before or after launch.
 
 ---
 
+## Form vendors — *intake*
+
+**Route:** `POST /forms/{provider}/{workflow}` (`app/forms.py`)
+**Mapping:** `config/form_mappings.yaml`
+
+The submission is where a run comes from, and it is the one integration whose
+payload nobody here designed. See
+[ADR-0010](adr/0010-form-intake-bridge.md) for why this is a route rather than a
+Make scenario.
+
+### The one that will bite you
+
+**A form sends what the respondent saw, not what the workflow tests.** A client
+ticks `"Social Media Management"`; `when:` tests
+`'social_media_management' in services`. Skip the translation and every service
+task evaluates false — the run succeeds, the board is created, and not one task
+is on it. Nothing is red, because nothing failed.
+
+That is why an option with no entry in the `choices` table is a **400 naming the
+option** rather than a value quietly dropped. Typeform retains the response and
+its panel has a resend, so the recovery is: add the line, resend. The
+alternative — accept and drop — produces a client who bought a service that no
+one was ever assigned.
+
+### Typeform
+
+**Auth:** `Typeform-Signature: sha256=<base64>`, HMAC-SHA256 over the raw body.
+
+Three things differ from our own scheme, and each one costs an afternoon if
+assumed away:
+
+- **Base64, not hex.** Verifying with `hexdigest()` fails every request.
+- **No timestamp header,** so there is no skew window to enforce and a captured
+  delivery replays forever. Replay protection comes from the event key instead:
+  `form_response.token` is the run's dedupe key, so a replay is a `duplicate`.
+- **Answers are keyed by field, typed by answer.** `answers[].field.ref` is the
+  stable identifier — `field.id` changes when a question is deleted and re-added,
+  which is exactly when nobody remembers to update the mapping. The value lives
+  under the answer's own type (`text`, `email`, `choices`, …).
+
+Hidden fields (`form_response.hidden`) are read as answers too, which is how a
+form URL can carry a value the respondent never sees.
+
+### Google Forms
+
+**Auth:** Mise's own scheme — `X-Mise-Signature` + `X-Mise-Timestamp`.
+
+Google Forms has no webhook. The sender is an Apps Script trigger the agency
+owns, and because Apps Script has `Utilities.computeHmacSha256Signature` it can
+produce a real body signature rather than carrying a bearer token:
+
+```javascript
+function onSubmit(e) {
+  const answers = {};
+  e.response.getItemResponses().forEach(r => {
+    answers[r.getItem().getTitle()] = r.getResponse();   // title, not entry ID
+  });
+
+  const body = JSON.stringify({ event_id: e.response.getId(), answers });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const secret = PropertiesService.getScriptProperties().getProperty('MISE_SECRET');
+  const mac = Utilities.computeHmacSha256Signature(ts + '.' + body, secret);
+  const hex = mac.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+
+  UrlFetchApp.fetch(MISE_URL + '/forms/google_forms/client_onboarding', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: body,
+    headers: { 'X-Mise-Signature': 'sha256=' + hex, 'X-Mise-Timestamp': ts },
+  });
+}
+```
+
+Two gotchas worth stating: `getResponse()` returns an **array** for a checkbox
+grid and a **string** for everything else, which is why the mapping accepts both
+shapes; and the script keys answers by **question title**, so renaming a question
+in the form breaks the mapping — the aliases list in `form_mappings.yaml` is
+where a rename is absorbed without a deploy.
+
+### Adding a provider
+
+Two functions and a line in `PROVIDERS` — a verifier and an extractor,
+deliberately the same shape as the adapter registry.
+
+---
+
 ## Monday.com
 
 **API:** GraphQL, single endpoint `https://api.monday.com/v2`
